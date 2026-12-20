@@ -798,7 +798,7 @@ export function BipostApp({
         >
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5">
             <strong>Ortak Veritabanı Bağlı Değil:</strong> İlanların tüm kullanıcılarda görünmesi ve silinen mesajların geri gelmemesi için Vercel panelinde{" "}
-            <strong>Storage → Create Database → Upstash Redis</strong> (veya <strong>Neon Postgres</strong>) ekleyip projeyi <strong>Redeploy</strong> edin.
+            <strong>Storage → Create Database → Supabase</strong> ekleyip projeyi <strong>Redeploy</strong> edin.
           </div>
         </div>
       )}

@@ -1,13 +1,19 @@
 import { NextResponse } from "next/server";
-import { getStorageMode } from "@/lib/storage";
+import { checkStorageHealth } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  return NextResponse.json({
-    ok: true,
-    service: "bipost",
-    storage: getStorageMode(),
-    timestamp: Date.now(),
-  });
+  const health = await checkStorageHealth();
+  return NextResponse.json(
+    {
+      ok: health.connected,
+      service: "bipost",
+      storage: health.storage,
+      connected: health.connected,
+      ...(health.error ? { error: health.error } : {}),
+      timestamp: Date.now(),
+    },
+    { headers: { "Cache-Control": "no-store" } }
+  );
 }

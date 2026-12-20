@@ -3,6 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { Redis } from "@upstash/redis";
 import { Pool } from "pg";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import {
   getAdminCredentials,
   hashPassword,
@@ -34,8 +35,10 @@ import type {
 } from "./types";
 
 export type StorageMode =
-  | "upstash-redis"
+  | "supabase-postgres"
+  | "supabase-rest"
   | "postgres"
+  | "upstash-redis"
   | "local-json"
   | "ephemeral-serverless";
 
@@ -83,6 +86,26 @@ const CHAT_COLORS = [
 
 /* ==================== BACKEND DETECTION ==================== */
 
+function getPostgresUrl(): string | null {
+  return (
+    process.env.POSTGRES_URL ||
+    process.env.POSTGRES_URL_NON_POOLING ||
+    process.env.POSTGRES_PRISMA_URL ||
+    process.env.DATABASE_URL ||
+    process.env.NEON_DATABASE_URL ||
+    null
+  );
+}
+
+function getSupabaseRestCredentials(): { url: string; key: string } | null {
+  const url =
+    process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key =
+    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
+  if (!url || !key) return null;
+  return { url, key };
+}
+
 function getRedisCredentials(): { url: string; token: string } | null {
   const url =
     process.env.UPSTASH_REDIS_REST_URL ||
@@ -96,33 +119,89 @@ function getRedisCredentials(): { url: string; token: string } | null {
   return { url, token };
 }
 
-function getPostgresUrl(): string | null {
+function isSupabasePostgresUrl(url: string): boolean {
   return (
-    process.env.POSTGRES_URL ||
-    process.env.DATABASE_URL ||
-    process.env.POSTGRES_PRISMA_URL ||
-    process.env.NEON_DATABASE_URL ||
-    null
+    url.includes("supabase.co") ||
+    url.includes("supabase.com") ||
+    Boolean(process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL)
   );
 }
 
+/**
+ * Strip sslmode/supa query params so node-postgres does not override
+ * ssl: { rejectUnauthorized: false } on Supabase Supavisor/PgBouncer URLs.
+ */
+function sanitizePgConnectionString(rawUrl: string): {
+  connectionString: string;
+  isLocal: boolean;
+} {
+  try {
+    const parsed = new URL(rawUrl);
+    const isLocal =
+      parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+    parsed.searchParams.delete("sslmode");
+    parsed.searchParams.delete("supa");
+    parsed.searchParams.delete("pgbouncer");
+    return { connectionString: parsed.toString(), isLocal };
+  } catch {
+    return {
+      connectionString: rawUrl,
+      isLocal: rawUrl.includes("localhost") || rawUrl.includes("127.0.0.1"),
+    };
+  }
+}
+
 export function getStorageMode(): StorageMode {
+  const pgUrl = getPostgresUrl();
+  if (pgUrl) {
+    return isSupabasePostgresUrl(pgUrl) ? "supabase-postgres" : "postgres";
+  }
+  if (getSupabaseRestCredentials()) return "supabase-rest";
   if (getRedisCredentials()) return "upstash-redis";
-  if (getPostgresUrl()) return "postgres";
   if (process.env.VERCEL) return "ephemeral-serverless";
   return "local-json";
 }
 
 const globalForDb = globalThis as unknown as {
-  __bipostRedis?: Redis;
   __bipostPgPool?: Pool;
   __bipostPgReady?: Promise<void>;
+  __bipostSupabase?: SupabaseClient;
+  __bipostRedis?: Redis;
   __bipostSeeded?: Promise<void>;
   __bipostLocalState?: LocalState;
   __bipostLocalLock?: Promise<void>;
 };
 
+function getPgPool(): Pool | null {
+  const rawUrl = getPostgresUrl();
+  if (!rawUrl) return null;
+  if (!globalForDb.__bipostPgPool) {
+    const { connectionString, isLocal } = sanitizePgConnectionString(rawUrl);
+    globalForDb.__bipostPgPool = new Pool({
+      connectionString,
+      max: 4,
+      idleTimeoutMillis: 15_000,
+      connectionTimeoutMillis: 10_000,
+      ssl: isLocal ? undefined : { rejectUnauthorized: false },
+    });
+  }
+  return globalForDb.__bipostPgPool;
+}
+
+function getSupabaseRest(): SupabaseClient | null {
+  if (getPostgresUrl()) return null; // Prefer direct/pooled Postgres when available
+  const creds = getSupabaseRestCredentials();
+  if (!creds) return null;
+  if (!globalForDb.__bipostSupabase) {
+    globalForDb.__bipostSupabase = createClient(creds.url, creds.key, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+  }
+  return globalForDb.__bipostSupabase;
+}
+
 function getRedis(): Redis | null {
+  if (getPostgresUrl() || getSupabaseRestCredentials()) return null;
   const creds = getRedisCredentials();
   if (!creds) return null;
   if (!globalForDb.__bipostRedis) {
@@ -131,34 +210,71 @@ function getRedis(): Redis | null {
   return globalForDb.__bipostRedis;
 }
 
-function getPgPool(): Pool | null {
-  const url = getPostgresUrl();
-  if (!url) return null;
-  if (!globalForDb.__bipostPgPool) {
-    const isLocal =
-      url.includes("localhost") || url.includes("127.0.0.1");
-    globalForDb.__bipostPgPool = new Pool({
-      connectionString: url,
-      max: 5,
-      ssl: isLocal ? undefined : { rejectUnauthorized: false },
-    });
-  }
-  return globalForDb.__bipostPgPool;
-}
-
 async function ensurePgTable(pool: Pool): Promise<void> {
   if (!globalForDb.__bipostPgReady) {
     globalForDb.__bipostPgReady = pool
       .query(`
-        CREATE TABLE IF NOT EXISTS bipost_kv (
+        CREATE TABLE IF NOT EXISTS public.bipost_kv (
           key TEXT PRIMARY KEY,
           value JSONB NOT NULL,
           updated_at BIGINT NOT NULL
-        )
+        );
+        ALTER TABLE public.bipost_kv ENABLE ROW LEVEL SECURITY;
       `)
-      .then(() => undefined);
+      .then(() => undefined)
+      .catch((err) => {
+        globalForDb.__bipostPgReady = undefined;
+        throw err;
+      });
   }
   await globalForDb.__bipostPgReady;
+}
+
+export async function checkStorageHealth(): Promise<{
+  storage: StorageMode;
+  connected: boolean;
+  error?: string;
+}> {
+  const storage = getStorageMode();
+  try {
+    const pool = getPgPool();
+    if (pool) {
+      await ensurePgTable(pool);
+      await pool.query("SELECT 1");
+      return { storage, connected: true };
+    }
+    const sb = getSupabaseRest();
+    if (sb) {
+      const { error } = await sb.from("bipost_kv").select("key").limit(1);
+      if (error) {
+        return {
+          storage,
+          connected: false,
+          error: `Supabase tablo hatası (${error.message}). Lütfen supabase/schema.sql dosyasını SQL Editor'de çalıştırın.`,
+        };
+      }
+      return { storage, connected: true };
+    }
+    const redis = getRedis();
+    if (redis) {
+      await redis.ping();
+      return { storage, connected: true };
+    }
+    return {
+      storage,
+      connected: storage === "local-json",
+      error:
+        storage === "ephemeral-serverless"
+          ? "Vercel üzerinde ortak veritabanı bağlı değil (Supabase / Postgres / Upstash Redis ekleyin)."
+          : undefined,
+    };
+  } catch (err) {
+    return {
+      storage,
+      connected: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 /* ==================== LOCAL FILE MUTEX ==================== */
@@ -239,13 +355,93 @@ async function writeLocalState(state: LocalState): Promise<void> {
 /* ==================== ATOMIC COLLECTION PRIMITIVES ==================== */
 
 async function ensureSeeded(): Promise<void> {
+  const pool = getPgPool();
+  if (pool) {
+    await ensurePgTable(pool);
+    if (!globalForDb.__bipostSeeded) {
+      globalForDb.__bipostSeeded = (async () => {
+        const client = await pool.connect();
+        try {
+          await client.query("BEGIN");
+          const now = Date.now();
+          const res = await client.query(
+            `INSERT INTO public.bipost_kv (key, value, updated_at)
+             VALUES ('seeded', 'true'::jsonb, $1)
+             ON CONFLICT (key) DO NOTHING
+             RETURNING key`,
+            [now]
+          );
+          if (res.rowCount && res.rowCount > 0) {
+            const seeds: Array<[CollectionKey, unknown]> = [
+              ["posts", createSeedPosts()],
+              ["votes", {}],
+              ["chat", createSeedChat()],
+              ["dms", createSeedDms()],
+              ["users", []],
+              ["presence", {}],
+            ];
+            for (const [k, v] of seeds) {
+              await client.query(
+                `INSERT INTO public.bipost_kv (key, value, updated_at)
+                 VALUES ($1, $2::jsonb, $3)
+                 ON CONFLICT (key) DO NOTHING`,
+                [k, JSON.stringify(v), now]
+              );
+            }
+          }
+          await client.query("COMMIT");
+        } catch (err) {
+          await client.query("ROLLBACK");
+          globalForDb.__bipostSeeded = undefined;
+          throw err;
+        } finally {
+          client.release();
+        }
+      })();
+    }
+    await globalForDb.__bipostSeeded;
+    return;
+  }
+
+  const sb = getSupabaseRest();
+  if (sb) {
+    if (!globalForDb.__bipostSeeded) {
+      globalForDb.__bipostSeeded = (async () => {
+        const { data: existing, error: selErr } = await sb
+          .from("bipost_kv")
+          .select("key")
+          .eq("key", "seeded")
+          .maybeSingle();
+        if (selErr) {
+          globalForDb.__bipostSeeded = undefined;
+          throw new Error(`Supabase error: ${selErr.message}`);
+        }
+        if (existing) return;
+        const now = Date.now();
+        const rows = [
+          { key: "seeded", value: true, updated_at: now },
+          { key: "posts", value: createSeedPosts(), updated_at: now },
+          { key: "votes", value: {}, updated_at: now },
+          { key: "chat", value: createSeedChat(), updated_at: now },
+          { key: "dms", value: createSeedDms(), updated_at: now },
+          { key: "users", value: [], updated_at: now },
+          { key: "presence", value: {}, updated_at: now },
+        ];
+        await sb
+          .from("bipost_kv")
+          .upsert(rows, { onConflict: "key", ignoreDuplicates: true });
+      })();
+    }
+    await globalForDb.__bipostSeeded;
+    return;
+  }
+
   const redis = getRedis();
   if (redis) {
     if (!globalForDb.__bipostSeeded) {
       globalForDb.__bipostSeeded = (async () => {
         const already = await redis.get<boolean>(`${REDIS_PREFIX}seeded`);
         if (already) return;
-        // Atomically claim initialization once using SET NX
         const claimed = await redis.set(`${REDIS_PREFIX}seeded`, true, {
           nx: true,
         });
@@ -264,53 +460,6 @@ async function ensureSeeded(): Promise<void> {
     return;
   }
 
-  const pool = getPgPool();
-  if (pool) {
-    await ensurePgTable(pool);
-    if (!globalForDb.__bipostSeeded) {
-      globalForDb.__bipostSeeded = (async () => {
-        const client = await pool.connect();
-        try {
-          await client.query("BEGIN");
-          const now = Date.now();
-          const res = await client.query(
-            `INSERT INTO bipost_kv (key, value, updated_at)
-             VALUES ('seeded', 'true'::jsonb, $1)
-             ON CONFLICT (key) DO NOTHING
-             RETURNING key`,
-            [now]
-          );
-          if (res.rowCount && res.rowCount > 0) {
-            const seeds: Array<[CollectionKey, unknown]> = [
-              ["posts", createSeedPosts()],
-              ["votes", {}],
-              ["chat", createSeedChat()],
-              ["dms", createSeedDms()],
-              ["users", []],
-              ["presence", {}],
-            ];
-            for (const [k, v] of seeds) {
-              await client.query(
-                `INSERT INTO bipost_kv (key, value, updated_at)
-                 VALUES ($1, $2::jsonb, $3)
-                 ON CONFLICT (key) DO NOTHING`,
-                [k, JSON.stringify(v), now]
-              );
-            }
-          }
-          await client.query("COMMIT");
-        } catch (err) {
-          await client.query("ROLLBACK");
-          throw err;
-        } finally {
-          client.release();
-        }
-      })();
-    }
-    await globalForDb.__bipostSeeded;
-    return;
-  }
-
   await withLocalLock(async () => {
     await readLocalState();
   });
@@ -319,19 +468,30 @@ async function ensureSeeded(): Promise<void> {
 async function getCollection<T>(key: CollectionKey, fallback: T): Promise<T> {
   await ensureSeeded();
 
+  const pool = getPgPool();
+  if (pool) {
+    const res = await pool.query<{ value: T }>(
+      "SELECT value FROM public.bipost_kv WHERE key = $1",
+      [key]
+    );
+    return res.rows[0]?.value ?? fallback;
+  }
+
+  const sb = getSupabaseRest();
+  if (sb) {
+    const { data, error } = await sb
+      .from("bipost_kv")
+      .select("value")
+      .eq("key", key)
+      .maybeSingle();
+    if (error) throw new Error(`Supabase read error: ${error.message}`);
+    return (data?.value as T | undefined) ?? fallback;
+  }
+
   const redis = getRedis();
   if (redis) {
     const val = await redis.get<T>(`${REDIS_PREFIX}${key}`);
     return val ?? fallback;
-  }
-
-  const pool = getPgPool();
-  if (pool) {
-    const res = await pool.query<{ value: T }>(
-      "SELECT value FROM bipost_kv WHERE key = $1",
-      [key]
-    );
-    return res.rows[0]?.value ?? fallback;
   }
 
   return withLocalLock(async () => {
@@ -347,27 +507,19 @@ async function updateCollection<T, R>(
 ): Promise<R> {
   await ensureSeeded();
 
-  const redis = getRedis();
-  if (redis) {
-    const current = (await redis.get<T>(`${REDIS_PREFIX}${key}`)) ?? fallback;
-    const { next, result } = updater(current);
-    await redis.set(`${REDIS_PREFIX}${key}`, next);
-    return result;
-  }
-
   const pool = getPgPool();
   if (pool) {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
       const res = await client.query<{ value: T }>(
-        "SELECT value FROM bipost_kv WHERE key = $1 FOR UPDATE",
+        "SELECT value FROM public.bipost_kv WHERE key = $1 FOR UPDATE",
         [key]
       );
       const current = res.rows[0]?.value ?? fallback;
       const { next, result } = updater(current);
       await client.query(
-        `INSERT INTO bipost_kv (key, value, updated_at)
+        `INSERT INTO public.bipost_kv (key, value, updated_at)
          VALUES ($1, $2::jsonb, $3)
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`,
         [key, JSON.stringify(next), Date.now()]
@@ -380,6 +532,32 @@ async function updateCollection<T, R>(
     } finally {
       client.release();
     }
+  }
+
+  const sb = getSupabaseRest();
+  if (sb) {
+    const { data, error: selErr } = await sb
+      .from("bipost_kv")
+      .select("value")
+      .eq("key", key)
+      .maybeSingle();
+    if (selErr) throw new Error(`Supabase read error: ${selErr.message}`);
+    const current = (data?.value as T | undefined) ?? fallback;
+    const { next, result } = updater(current);
+    const { error: upErr } = await sb.from("bipost_kv").upsert(
+      { key, value: next, updated_at: Date.now() },
+      { onConflict: "key" }
+    );
+    if (upErr) throw new Error(`Supabase write error: ${upErr.message}`);
+    return result;
+  }
+
+  const redis = getRedis();
+  if (redis) {
+    const current = (await redis.get<T>(`${REDIS_PREFIX}${key}`)) ?? fallback;
+    const { next, result } = updater(current);
+    await redis.set(`${REDIS_PREFIX}${key}`, next);
+    return result;
   }
 
   return withLocalLock(async () => {

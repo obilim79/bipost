@@ -1,14 +1,17 @@
 # bipost — Bi post bırak, haberleşelim.
 
-140 karakterlik renkli ilan ve duyuru panosu, Ekşi Sözlük tarzı `#etiket` gündemi, Reddit tarzı oylama/yorumlar, D3.js etiket yoğunluğu grafiği, canlı pano sohbeti ve özel mesajlaşma (DM) özelliklerine sahip **Next.js (App Router)** uygulaması.
+140 karakterlik renkli ilan ve duyuru panosu, Ekşi Sözlük tarzı `#etiket` gündemi, Reddit tarzı oylama/yorumlar, D3.js etiket yoğunluğu grafiği, kullanıcı girişi, Admin moderasyonu, canlı pano sohbeti ve özel mesajlaşma (DM) özelliklerine sahip **Next.js (App Router)** uygulaması.
 
-## Özellikler
+## Vercel + Supabase Kurulumu (Önerilen — Kalıcı Online Veritabanı)
 
-- **140 Karakter İlan Oluşturucu**: Kategori, fiyat, konum, iletişim bilgisi, 6 farklı Post-it bant rengi, fotoğraf çekme/yükleme (otomatik sıkıştırmalı), genel dosya eki (PDF, DOC, ZIP vb.) ve dış bağlantı önizlemesi.
-- **Gündem & D3.js Grafik**: İlanlardaki `#hashtag` etiketlerini otomatik sayar, sol menüde ve interaktif D3.js çubuk grafiğinde canlı olarak günceller.
-- **Oylama, Yorum & Paylaşım**: Kullanıcı bazlı yukarı/aşağı oylama, açılır yorumlar, ilan bağlantısı paylaşma ve kendi ilanını silme.
-- **Canlı Pano Sohbet & Özel Mesajlar (DM)**: Masaüstü sağ panel ve mobil çekmecede canlı sohbet + ilan sahiplerine özel mesaj gönderme ve **Özel Mesajlarım (DM)** kutusu.
-- **Vercel'e Hazır Mimari**: Sıfır yapılandırmayla Vercel'de çalışır; kalıcı çoklu-bölge veritabanı için Vercel Marketplace'ten **Upstash Redis** bağlandığında otomatik olarak Redis'e geçer.
+1. Vercel panelinizde **`bipost`** projesini açın ve üstten **Storage** sekmesine gidin.
+2. **Create Database → Supabase** seçip ücretsiz (Free) planla oluşturun ve **`bipost`** projesine bağlayın.
+   - Vercel, `POSTGRES_URL`, `POSTGRES_URL_NON_POOLING`, `NEXT_PUBLIC_SUPABASE_URL` ve `SUPABASE_SERVICE_ROLE_KEY` değişkenlerini projenize otomatik ekler.
+   - `public.bipost_kv` tablosu ilk açılışta otomatik olarak oluşturulur (manuel SQL çalıştırmanız gerekmez).
+3. **Deployments** sekmesinden son dağıtıma **Redeploy** tıklayın.
+4. `https://<siteniz>.vercel.app/api/health` adresini açtığınızda `"storage": "supabase-postgres", "connected": true` çıktısını göreceksiniz.
+
+> Yalnızca `NEXT_PUBLIC_SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` anahtarlarını manuel eklemek isterseniz [supabase/schema.sql](./supabase/schema.sql) dosyasını Supabase **SQL Editor** içinde bir kez çalıştırmanız yeterlidir.
 
 ## Yerel Çalıştırma
 
@@ -18,9 +21,3 @@ npm run dev
 ```
 
 Tarayıcıda `http://localhost:3000` adresini açın.
-
-## Vercel'e Yayınlama
-
-1. Projeyi GitHub'a gönderin ve [Vercel](https://vercel.com/new) üzerinden içe aktarın (Framework otomatik olarak **Next.js** seçilir).
-2. *(Önerilen — Kalıcı Veritabanı)* Vercel proje ayarlarında **Storage → Create Database → Upstash Redis** ekleyin (`UPSTASH_REDIS_REST_URL` ve `UPSTASH_REDIS_REST_TOKEN` ortam değişkenleri otomatik tanımlanır).
-3. **Deploy** butonuna tıklayın.
