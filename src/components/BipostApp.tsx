@@ -771,12 +771,18 @@ export function BipostApp({
           id="adminBanner"
           className="bg-amber-50 border-b border-amber-200 text-amber-900 text-xs font-medium"
         >
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2 flex items-center justify-between gap-2">
-            <span className="flex items-center gap-1.5">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="flex flex-wrap items-center gap-1.5">
               <Crown weight="fill" className="w-4 h-4 text-amber-600 shrink-0" />
               <span>
                 <strong>Admin Modu Aktif ({user?.handle}):</strong> Tüm ilanları, yorumları, canlı sohbet mesajlarını ve özel mesajları kalıcı olarak silebilirsiniz.
               </span>
+              {storageMode !== "ephemeral-serverless" && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  Veritabanı Bağlı
+                </span>
+              )}
             </span>
             <button
               type="button"

@@ -86,35 +86,52 @@ const CHAT_COLORS = [
 
 /* ==================== BACKEND DETECTION ==================== */
 
+function findEnvBySuffix(suffixes: string[]): string | null {
+  for (const exact of suffixes) {
+    const val = process.env[exact]?.trim();
+    if (val) return val;
+  }
+  const entries = Object.entries(process.env);
+  for (const suffix of suffixes) {
+    const match = entries.find(
+      ([k, v]) => k.endsWith(`_${suffix}`) && Boolean(v?.trim())
+    );
+    if (match?.[1]) return match[1].trim();
+  }
+  return null;
+}
+
 function getPostgresUrl(): string | null {
-  return (
-    process.env.POSTGRES_URL ||
-    process.env.POSTGRES_URL_NON_POOLING ||
-    process.env.POSTGRES_PRISMA_URL ||
-    process.env.DATABASE_URL ||
-    process.env.NEON_DATABASE_URL ||
-    null
-  );
+  return findEnvBySuffix([
+    "POSTGRES_URL_NON_POOLING",
+    "POSTGRES_URL",
+    "POSTGRES_PRISMA_URL",
+    "DATABASE_URL",
+    "NEON_DATABASE_URL",
+  ]);
 }
 
 function getSupabaseRestCredentials(): { url: string; key: string } | null {
-  const url =
-    process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key =
-    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
+  const url = findEnvBySuffix(["SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL"]);
+  const key = findEnvBySuffix([
+    "SUPABASE_SERVICE_ROLE_KEY",
+    "SUPABASE_SECRET_KEY",
+  ]);
   if (!url || !key) return null;
   return { url, key };
 }
 
 function getRedisCredentials(): { url: string; token: string } | null {
-  const url =
-    process.env.UPSTASH_REDIS_REST_URL ||
-    process.env.KV_REST_API_URL ||
-    process.env.REDIS_REST_API_URL;
-  const token =
-    process.env.UPSTASH_REDIS_REST_TOKEN ||
-    process.env.KV_REST_API_TOKEN ||
-    process.env.REDIS_REST_API_TOKEN;
+  const url = findEnvBySuffix([
+    "UPSTASH_REDIS_REST_URL",
+    "KV_REST_API_URL",
+    "REDIS_REST_API_URL",
+  ]);
+  const token = findEnvBySuffix([
+    "UPSTASH_REDIS_REST_TOKEN",
+    "KV_REST_API_TOKEN",
+    "REDIS_REST_API_TOKEN",
+  ]);
   if (!url || !token) return null;
   return { url, token };
 }
@@ -123,12 +140,12 @@ function isSupabasePostgresUrl(url: string): boolean {
   return (
     url.includes("supabase.co") ||
     url.includes("supabase.com") ||
-    Boolean(process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL)
+    Boolean(findEnvBySuffix(["SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL"]))
   );
 }
 
 /**
- * Strip sslmode/supa query params so node-postgres does not override
+ * Strip sslmode/supa/pgbouncer query params so node-postgres does not override
  * ssl: { rejectUnauthorized: false } on Supabase Supavisor/PgBouncer URLs.
  */
 function sanitizePgConnectionString(rawUrl: string): {
@@ -189,7 +206,7 @@ function getPgPool(): Pool | null {
 }
 
 function getSupabaseRest(): SupabaseClient | null {
-  if (getPostgresUrl()) return null; // Prefer direct/pooled Postgres when available
+  if (getPostgresUrl()) return null;
   const creds = getSupabaseRestCredentials();
   if (!creds) return null;
   if (!globalForDb.__bipostSupabase) {
@@ -212,20 +229,26 @@ function getRedis(): Redis | null {
 
 async function ensurePgTable(pool: Pool): Promise<void> {
   if (!globalForDb.__bipostPgReady) {
-    globalForDb.__bipostPgReady = pool
-      .query(`
+    globalForDb.__bipostPgReady = (async () => {
+      // Run single-statement queries separately for full Supavisor/PgBouncer compatibility
+      await pool.query(`
         CREATE TABLE IF NOT EXISTS public.bipost_kv (
           key TEXT PRIMARY KEY,
           value JSONB NOT NULL,
           updated_at BIGINT NOT NULL
+        )
+      `);
+      try {
+        await pool.query(
+          `ALTER TABLE public.bipost_kv ENABLE ROW LEVEL SECURITY`
         );
-        ALTER TABLE public.bipost_kv ENABLE ROW LEVEL SECURITY;
-      `)
-      .then(() => undefined)
-      .catch((err) => {
-        globalForDb.__bipostPgReady = undefined;
-        throw err;
-      });
+      } catch {
+        // Non-fatal if role already enforces access control
+      }
+    })().catch((err) => {
+      globalForDb.__bipostPgReady = undefined;
+      throw err;
+    });
   }
   await globalForDb.__bipostPgReady;
 }
