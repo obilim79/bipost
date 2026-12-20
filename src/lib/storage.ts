@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
 import { Redis } from "@upstash/redis";
+import IoRedis from "ioredis";
 import { Pool } from "pg";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import {
@@ -39,6 +40,7 @@ export type StorageMode =
   | "supabase-rest"
   | "postgres"
   | "upstash-redis"
+  | "redis-tcp"
   | "local-json"
   | "ephemeral-serverless";
 
@@ -136,6 +138,15 @@ function getRedisCredentials(): { url: string; token: string } | null {
   return { url, token };
 }
 
+function getTcpRedisUrl(): string | null {
+  const url = findEnvBySuffix(["REDIS_URL", "KV_URL"]);
+  if (!url) return null;
+  if (url.startsWith("redis://") || url.startsWith("rediss://")) {
+    return url;
+  }
+  return null;
+}
+
 function isSupabasePostgresUrl(url: string): boolean {
   return (
     url.includes("supabase.co") ||
@@ -175,6 +186,7 @@ export function getStorageMode(): StorageMode {
   }
   if (getSupabaseRestCredentials()) return "supabase-rest";
   if (getRedisCredentials()) return "upstash-redis";
+  if (getTcpRedisUrl()) return "redis-tcp";
   if (process.env.VERCEL) return "ephemeral-serverless";
   return "local-json";
 }
@@ -184,6 +196,7 @@ const globalForDb = globalThis as unknown as {
   __bipostPgReady?: Promise<void>;
   __bipostSupabase?: SupabaseClient;
   __bipostRedis?: Redis;
+  __bipostTcpRedis?: IoRedis;
   __bipostSeeded?: Promise<void>;
   __bipostLocalState?: LocalState;
   __bipostLocalLock?: Promise<void>;
@@ -225,6 +238,25 @@ function getRedis(): Redis | null {
     globalForDb.__bipostRedis = new Redis(creds);
   }
   return globalForDb.__bipostRedis;
+}
+
+function getTcpRedis(): IoRedis | null {
+  if (getPostgresUrl() || getSupabaseRestCredentials() || getRedisCredentials()) {
+    return null;
+  }
+  const url = getTcpRedisUrl();
+  if (!url) return null;
+  if (!globalForDb.__bipostTcpRedis) {
+    globalForDb.__bipostTcpRedis = new IoRedis(url, {
+      maxRetriesPerRequest: 2,
+      enableReadyCheck: false,
+      connectTimeout: 8_000,
+      tls: url.startsWith("rediss://")
+        ? { rejectUnauthorized: false }
+        : undefined,
+    });
+  }
+  return globalForDb.__bipostTcpRedis;
 }
 
 async function ensurePgTable(pool: Pool): Promise<void> {
@@ -283,12 +315,17 @@ export async function checkStorageHealth(): Promise<{
       await redis.ping();
       return { storage, connected: true };
     }
+    const tcpRedis = getTcpRedis();
+    if (tcpRedis) {
+      await tcpRedis.ping();
+      return { storage, connected: true };
+    }
     return {
       storage,
       connected: storage === "local-json",
       error:
         storage === "ephemeral-serverless"
-          ? "Vercel üzerinde ortak veritabanı bağlı değil (Supabase / Postgres / Upstash Redis ekleyin)."
+          ? "Vercel üzerinde ortak veritabanı bağlı değil (Upstash Redis / Redis / Supabase ekleyin)."
           : undefined,
     };
   } catch (err) {
@@ -483,6 +520,28 @@ async function ensureSeeded(): Promise<void> {
     return;
   }
 
+  const tcpRedis = getTcpRedis();
+  if (tcpRedis) {
+    if (!globalForDb.__bipostSeeded) {
+      globalForDb.__bipostSeeded = (async () => {
+        const already = await tcpRedis.get(`${REDIS_PREFIX}seeded`);
+        if (already) return;
+        const claimed = await tcpRedis.set(`${REDIS_PREFIX}seeded`, "true", "NX");
+        if (claimed === "OK") {
+          await Promise.all([
+            tcpRedis.set(`${REDIS_PREFIX}posts`, JSON.stringify(createSeedPosts())),
+            tcpRedis.set(`${REDIS_PREFIX}votes`, JSON.stringify({})),
+            tcpRedis.set(`${REDIS_PREFIX}chat`, JSON.stringify(createSeedChat())),
+            tcpRedis.set(`${REDIS_PREFIX}dms`, JSON.stringify(createSeedDms())),
+            tcpRedis.set(`${REDIS_PREFIX}users`, JSON.stringify([])),
+          ]);
+        }
+      })();
+    }
+    await globalForDb.__bipostSeeded;
+    return;
+  }
+
   await withLocalLock(async () => {
     await readLocalState();
   });
@@ -515,6 +574,17 @@ async function getCollection<T>(key: CollectionKey, fallback: T): Promise<T> {
   if (redis) {
     const val = await redis.get<T>(`${REDIS_PREFIX}${key}`);
     return val ?? fallback;
+  }
+
+  const tcpRedis = getTcpRedis();
+  if (tcpRedis) {
+    const raw = await tcpRedis.get(`${REDIS_PREFIX}${key}`);
+    if (!raw) return fallback;
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
   }
 
   return withLocalLock(async () => {
@@ -583,6 +653,22 @@ async function updateCollection<T, R>(
     return result;
   }
 
+  const tcpRedis = getTcpRedis();
+  if (tcpRedis) {
+    const raw = await tcpRedis.get(`${REDIS_PREFIX}${key}`);
+    let current = fallback;
+    if (raw) {
+      try {
+        current = JSON.parse(raw) as T;
+      } catch {
+        current = fallback;
+      }
+    }
+    const { next, result } = updater(current);
+    await tcpRedis.set(`${REDIS_PREFIX}${key}`, JSON.stringify(next));
+    return result;
+  }
+
   return withLocalLock(async () => {
     const state = await readLocalState();
     const current = (state[key] as unknown as T) ?? fallback;
@@ -606,6 +692,21 @@ async function touchPresence(actorId?: string): Promise<number> {
       }
       await redis.zremrangebyscore(pKey, 0, cutoff);
       const count = await redis.zcard(pKey);
+      return Math.max(1, count);
+    } catch {
+      return 1;
+    }
+  }
+
+  const tcpRedis = getTcpRedis();
+  if (tcpRedis) {
+    try {
+      const pKey = `${REDIS_PREFIX}presence`;
+      if (actorId) {
+        await tcpRedis.zadd(pKey, now, actorId);
+      }
+      await tcpRedis.zremrangebyscore(pKey, 0, cutoff);
+      const count = await tcpRedis.zcard(pKey);
       return Math.max(1, count);
     } catch {
       return 1;
