@@ -43,6 +43,7 @@ interface BipostAppProps {
   initialChat: ChatMessage[];
   initialOnlineCount: number;
   initialUser: AuthSession | null;
+  initialStorageMode: string;
 }
 
 const CLIENT_ID_STORAGE_KEY = "bipost_client_id_v1";
@@ -82,8 +83,10 @@ export function BipostApp({
   initialChat,
   initialOnlineCount,
   initialUser,
+  initialStorageMode,
 }: BipostAppProps) {
   const [user, setUser] = useState<AuthSession | null>(initialUser);
+  const [storageMode, setStorageMode] = useState<string>(initialStorageMode);
   const [clientId, setClientId] = useState("");
   const [posts, setPosts] = useState<Post[]>(initialPosts);
   const [hashtags, setHashtags] = useState<HashtagCount[]>(initialHashtags);
@@ -112,6 +115,7 @@ export function BipostApp({
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const mutationVersionRef = useRef(0);
 
   const activeHandle = user?.handle || "@misafir";
   const activeContact = user?.contact || "";
@@ -166,6 +170,7 @@ export function BipostApp({
     async (silent = true, clientIdOverride?: string) => {
       const cid = clientIdOverride ?? clientId;
       if (!cid) return;
+      const startVersion = mutationVersionRef.current;
       if (!silent) setRefreshing(true);
       try {
         const [postsRes, chatRes, dmRes] = await Promise.all([
@@ -177,12 +182,20 @@ export function BipostApp({
           }),
         ]);
 
+        // Discard stale poll responses if a write/delete occurred while in flight
+        if (mutationVersionRef.current !== startVersion) {
+          return;
+        }
+
         if (postsRes.ok) {
           const data = await postsRes.json();
           setPosts(data.posts ?? []);
           setHashtags(data.hashtags ?? []);
           if (typeof data.onlineCount === "number") {
             setOnlineCount(data.onlineCount);
+          }
+          if (typeof data.storageMode === "string") {
+            setStorageMode(data.storageMode);
           }
         }
         if (chatRes.ok) {
@@ -299,6 +312,7 @@ export function BipostApp({
       if (!res.ok) {
         return data.error || "Giriş yapılamadı.";
       }
+      mutationVersionRef.current += 1;
       setUser(data.user);
       await syncBoard(true);
       showToast(
@@ -327,6 +341,7 @@ export function BipostApp({
       if (!res.ok) {
         return data.error || "Kayıt tamamlanamadı.";
       }
+      mutationVersionRef.current += 1;
       setUser(data.user);
       await syncBoard(true);
       showToast(`Hesabın oluşturuldu: ${data.user.handle}`);
@@ -338,6 +353,7 @@ export function BipostApp({
 
   async function handleLogout() {
     try {
+      mutationVersionRef.current += 1;
       await fetch("/api/auth/logout", { method: "POST" });
       setUser(null);
       await syncBoard(true);
@@ -361,6 +377,7 @@ export function BipostApp({
     link: string;
     color: BandColorId;
   }): Promise<boolean> {
+    mutationVersionRef.current += 1;
     try {
       const res = await fetch("/api/posts", {
         method: "POST",
@@ -376,8 +393,13 @@ export function BipostApp({
         return false;
       }
 
-      setPosts((prev) => [data.post, ...prev]);
-      await syncBoard(true);
+      mutationVersionRef.current += 1;
+      setPosts((prev) =>
+        prev.some((p) => p.id === data.post.id) ? prev : [data.post, ...prev]
+      );
+      if (Array.isArray(data.hashtags)) {
+        setHashtags(data.hashtags);
+      }
       showToast("İlanınız panoya asıldı!");
       return true;
     } catch {
@@ -387,25 +409,31 @@ export function BipostApp({
   }
 
   async function handleDeletePost(postId: string) {
+    mutationVersionRef.current += 1;
     try {
       const res = await fetch(`/api/posts/${encodeURIComponent(postId)}`, {
         method: "DELETE",
         headers: authHeaders(),
       });
+      const data = await res.json();
       if (!res.ok) {
-        const data = await res.json();
         showToast(data.error || "İlan silinemedi.");
         return;
       }
+      mutationVersionRef.current += 1;
       setPosts((prev) => prev.filter((p) => p.id !== postId));
-      await syncBoard(true);
-      showToast("İlan silindi.");
+      setDirectMessages((prev) => prev.filter((d) => d.postId !== postId));
+      if (Array.isArray(data.hashtags)) {
+        setHashtags(data.hashtags);
+      }
+      showToast("İlan kalıcı olarak silindi.");
     } catch {
       showToast("İlan silinirken hata oluştu.");
     }
   }
 
   async function handleVote(postId: string, delta: -1 | 1) {
+    mutationVersionRef.current += 1;
     try {
       const res = await fetch(`/api/posts/${encodeURIComponent(postId)}/vote`, {
         method: "POST",
@@ -417,6 +445,7 @@ export function BipostApp({
       });
       if (!res.ok) return;
       const data = await res.json();
+      mutationVersionRef.current += 1;
       setPosts((prev) =>
         prev.map((p) => (p.id === postId ? data.post : p))
       );
@@ -429,6 +458,7 @@ export function BipostApp({
     postId: string,
     text: string
   ): Promise<boolean> {
+    mutationVersionRef.current += 1;
     try {
       const res = await fetch(
         `/api/posts/${encodeURIComponent(postId)}/comments`,
@@ -449,6 +479,7 @@ export function BipostApp({
         showToast(data.error || "Yorum gönderilemedi.");
         return false;
       }
+      mutationVersionRef.current += 1;
       setPosts((prev) =>
         prev.map((p) => (p.id === postId ? data.post : p))
       );
@@ -461,6 +492,7 @@ export function BipostApp({
   }
 
   async function handleDeleteComment(postId: string, commentId: string) {
+    mutationVersionRef.current += 1;
     try {
       const res = await fetch(
         `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`,
@@ -474,16 +506,18 @@ export function BipostApp({
         showToast(data.error || "Yorum silinemedi.");
         return;
       }
+      mutationVersionRef.current += 1;
       setPosts((prev) =>
         prev.map((p) => (p.id === postId ? data.post : p))
       );
-      showToast("Yorum silindi.");
+      showToast("Yorum kalıcı olarak silindi.");
     } catch {
       showToast("Yorum silinirken hata oluştu.");
     }
   }
 
   async function handleSendChat(text: string): Promise<boolean> {
+    mutationVersionRef.current += 1;
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
@@ -501,6 +535,7 @@ export function BipostApp({
         showToast(data.error || "Mesaj gönderilemedi.");
         return false;
       }
+      mutationVersionRef.current += 1;
       setChatMessages((prev) =>
         prev.some((m) => m.id === data.message.id)
           ? prev
@@ -514,6 +549,7 @@ export function BipostApp({
   }
 
   async function handleDeleteChatMessage(messageId: string) {
+    mutationVersionRef.current += 1;
     try {
       const res = await fetch(`/api/chat/${encodeURIComponent(messageId)}`, {
         method: "DELETE",
@@ -524,8 +560,9 @@ export function BipostApp({
         showToast(data.error || "Mesaj silinemedi.");
         return;
       }
+      mutationVersionRef.current += 1;
       setChatMessages((prev) => prev.filter((m) => m.id !== messageId));
-      showToast("Sohbet mesajı silindi.");
+      showToast("Sohbet mesajı kalıcı olarak silindi.");
     } catch {
       showToast("Mesaj silinirken hata oluştu.");
     }
@@ -538,6 +575,7 @@ export function BipostApp({
     postSnippet?: string;
     alsoPostToChat?: boolean;
   }): Promise<boolean> {
+    mutationVersionRef.current += 1;
     try {
       const res = await fetch("/api/dm", {
         method: "POST",
@@ -559,6 +597,7 @@ export function BipostApp({
         showToast(data.error || "Özel mesaj gönderilemedi.");
         return false;
       }
+      mutationVersionRef.current += 1;
       setDirectMessages((prev) => [data.message, ...prev]);
       if (payload.alsoPostToChat) {
         await syncBoard(true);
@@ -572,6 +611,7 @@ export function BipostApp({
   }
 
   async function handleDeleteDm(dmId: string) {
+    mutationVersionRef.current += 1;
     try {
       const res = await fetch(`/api/dm/${encodeURIComponent(dmId)}`, {
         method: "DELETE",
@@ -582,8 +622,9 @@ export function BipostApp({
         showToast(data.error || "Özel mesaj silinemedi.");
         return;
       }
+      mutationVersionRef.current += 1;
       setDirectMessages((prev) => prev.filter((m) => m.id !== dmId));
-      showToast("Özel mesaj silindi.");
+      showToast("Özel mesaj kalıcı olarak silindi.");
     } catch {
       showToast("Özel mesaj silinirken hata oluştu.");
     }
@@ -734,7 +775,7 @@ export function BipostApp({
             <span className="flex items-center gap-1.5">
               <Crown weight="fill" className="w-4 h-4 text-amber-600 shrink-0" />
               <span>
-                <strong>Admin Modu Aktif ({user?.handle}):</strong> Tüm ilanları, yorumları, canlı sohbet mesajlarını ve özel mesajları silebilirsiniz.
+                <strong>Admin Modu Aktif ({user?.handle}):</strong> Tüm ilanları, yorumları, canlı sohbet mesajlarını ve özel mesajları kalıcı olarak silebilirsiniz.
               </span>
             </span>
             <button
@@ -744,6 +785,20 @@ export function BipostApp({
             >
               Çıkış
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Vercel'de ortak veritabanı henüz bağlanmadıysa yalnızca Admin'e uyarı göster */}
+      {isAdmin && storageMode === "ephemeral-serverless" && (
+        <div
+          id="storageWarningBanner"
+          role="alert"
+          className="bg-rose-50 border-b border-rose-200 text-rose-900 text-xs font-medium"
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5">
+            <strong>Ortak Veritabanı Bağlı Değil:</strong> İlanların tüm kullanıcılarda görünmesi ve silinen mesajların geri gelmemesi için Vercel panelinde{" "}
+            <strong>Storage → Create Database → Upstash Redis</strong> (veya <strong>Neon Postgres</strong>) ekleyip projeyi <strong>Redeploy</strong> edin.
           </div>
         </div>
       )}

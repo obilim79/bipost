@@ -21,6 +21,7 @@ export default async function HomePage() {
       initialChat={chat.messages}
       initialOnlineCount={Math.max(board.onlineCount, chat.onlineCount)}
       initialUser={session}
+      initialStorageMode={board.storageMode}
     />
   );
 }

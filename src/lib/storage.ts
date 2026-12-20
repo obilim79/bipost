@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
 import { Redis } from "@upstash/redis";
+import { Pool } from "pg";
 import {
   getAdminCredentials,
   hashPassword,
@@ -32,16 +33,36 @@ import type {
   StoredUser,
 } from "./types";
 
-interface DatabaseState {
+export type StorageMode =
+  | "upstash-redis"
+  | "postgres"
+  | "local-json"
+  | "ephemeral-serverless";
+
+type CollectionKey =
+  | "seeded"
+  | "posts"
+  | "votes"
+  | "chat"
+  | "dms"
+  | "users"
+  | "presence";
+
+type VotesMap = Record<string, Record<string, -1 | 1>>;
+type PresenceMap = Record<string, number>;
+
+interface LocalState {
+  seeded: boolean;
   posts: StoredPost[];
+  votes: VotesMap;
   chat: ChatMessage[];
   dms: DirectMessage[];
   users: StoredUser[];
-  votes: Record<string, Record<string, -1 | 1>>;
-  presence: Record<string, number>;
+  presence: PresenceMap;
 }
 
-const REDIS_KEY = "bipost:state:v1";
+const REDIS_PREFIX = "bipost:v2:";
+
 const VALID_COLORS = new Set<BandColorId>([
   "indigo",
   "rose",
@@ -60,112 +81,356 @@ const CHAT_COLORS = [
   "text-violet-600",
 ];
 
-function getRedisClient(): Redis | null {
+/* ==================== BACKEND DETECTION ==================== */
+
+function getRedisCredentials(): { url: string; token: string } | null {
   const url =
-    process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL;
+    process.env.UPSTASH_REDIS_REST_URL ||
+    process.env.KV_REST_API_URL ||
+    process.env.REDIS_REST_API_URL;
   const token =
-    process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN;
+    process.env.UPSTASH_REDIS_REST_TOKEN ||
+    process.env.KV_REST_API_TOKEN ||
+    process.env.REDIS_REST_API_TOKEN;
   if (!url || !token) return null;
-  return new Redis({ url, token });
+  return { url, token };
 }
 
-export function getStorageMode(): "upstash-redis" | "local-json" {
-  return getRedisClient() ? "upstash-redis" : "local-json";
+function getPostgresUrl(): string | null {
+  return (
+    process.env.POSTGRES_URL ||
+    process.env.DATABASE_URL ||
+    process.env.POSTGRES_PRISMA_URL ||
+    process.env.NEON_DATABASE_URL ||
+    null
+  );
 }
+
+export function getStorageMode(): StorageMode {
+  if (getRedisCredentials()) return "upstash-redis";
+  if (getPostgresUrl()) return "postgres";
+  if (process.env.VERCEL) return "ephemeral-serverless";
+  return "local-json";
+}
+
+const globalForDb = globalThis as unknown as {
+  __bipostRedis?: Redis;
+  __bipostPgPool?: Pool;
+  __bipostPgReady?: Promise<void>;
+  __bipostSeeded?: Promise<void>;
+  __bipostLocalState?: LocalState;
+  __bipostLocalLock?: Promise<void>;
+};
+
+function getRedis(): Redis | null {
+  const creds = getRedisCredentials();
+  if (!creds) return null;
+  if (!globalForDb.__bipostRedis) {
+    globalForDb.__bipostRedis = new Redis(creds);
+  }
+  return globalForDb.__bipostRedis;
+}
+
+function getPgPool(): Pool | null {
+  const url = getPostgresUrl();
+  if (!url) return null;
+  if (!globalForDb.__bipostPgPool) {
+    const isLocal =
+      url.includes("localhost") || url.includes("127.0.0.1");
+    globalForDb.__bipostPgPool = new Pool({
+      connectionString: url,
+      max: 5,
+      ssl: isLocal ? undefined : { rejectUnauthorized: false },
+    });
+  }
+  return globalForDb.__bipostPgPool;
+}
+
+async function ensurePgTable(pool: Pool): Promise<void> {
+  if (!globalForDb.__bipostPgReady) {
+    globalForDb.__bipostPgReady = pool
+      .query(`
+        CREATE TABLE IF NOT EXISTS bipost_kv (
+          key TEXT PRIMARY KEY,
+          value JSONB NOT NULL,
+          updated_at BIGINT NOT NULL
+        )
+      `)
+      .then(() => undefined);
+  }
+  await globalForDb.__bipostPgReady;
+}
+
+/* ==================== LOCAL FILE MUTEX ==================== */
 
 function getLocalFilePath(): string {
   if (process.env.VERCEL) {
-    return "/tmp/bipost-state.json";
+    return "/tmp/bipost-v2.json";
   }
-  return path.join(process.cwd(), ".data", "bipost-state.json");
+  return path.join(process.cwd(), ".data", "bipost-v2.json");
 }
 
-function createInitialState(): DatabaseState {
+function createInitialLocalState(): LocalState {
   return {
+    seeded: true,
     posts: createSeedPosts(),
+    votes: {},
     chat: createSeedChat(),
     dms: createSeedDms(),
     users: [],
-    votes: {},
     presence: {},
   };
 }
 
-const globalForStore = globalThis as unknown as {
-  __bipostState?: DatabaseState;
-};
-
-async function readState(): Promise<DatabaseState> {
-  const redis = getRedisClient();
-  if (redis) {
-    try {
-      const existing = await redis.get<DatabaseState>(REDIS_KEY);
-      if (existing && Array.isArray(existing.posts)) {
-        return {
-          posts: existing.posts,
-          chat: Array.isArray(existing.chat) ? existing.chat : createSeedChat(),
-          dms: Array.isArray(existing.dms) ? existing.dms : [],
-          users: Array.isArray(existing.users) ? existing.users : [],
-          votes: existing.votes ?? {},
-          presence: existing.presence ?? {},
-        };
-      }
-      const seeded = createInitialState();
-      await redis.set(REDIS_KEY, seeded);
-      return seeded;
-    } catch (err) {
-      console.error("[bipost] Upstash Redis read error, falling back:", err);
-    }
+async function withLocalLock<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = globalForDb.__bipostLocalLock ?? Promise.resolve();
+  let release!: () => void;
+  globalForDb.__bipostLocalLock = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
   }
+}
 
-  if (globalForStore.__bipostState) {
-    return globalForStore.__bipostState;
+async function readLocalState(): Promise<LocalState> {
+  if (globalForDb.__bipostLocalState) {
+    return globalForDb.__bipostLocalState;
   }
-
   const filePath = getLocalFilePath();
   try {
     const raw = await fs.readFile(filePath, "utf-8");
-    const parsed = JSON.parse(raw) as DatabaseState;
-    if (parsed && Array.isArray(parsed.posts)) {
-      globalForStore.__bipostState = {
-        posts: parsed.posts,
-        chat: Array.isArray(parsed.chat) ? parsed.chat : createSeedChat(),
+    const parsed = JSON.parse(raw) as Partial<LocalState>;
+    if (parsed && parsed.seeded) {
+      globalForDb.__bipostLocalState = {
+        seeded: true,
+        posts: Array.isArray(parsed.posts) ? parsed.posts : [],
+        votes: parsed.votes ?? {},
+        chat: Array.isArray(parsed.chat) ? parsed.chat : [],
         dms: Array.isArray(parsed.dms) ? parsed.dms : [],
         users: Array.isArray(parsed.users) ? parsed.users : [],
-        votes: parsed.votes ?? {},
         presence: parsed.presence ?? {},
       };
-      return globalForStore.__bipostState;
+      return globalForDb.__bipostLocalState;
     }
   } catch {
     // First boot
   }
-
-  const seeded = createInitialState();
-  globalForStore.__bipostState = seeded;
-  await persistState(seeded);
-  return seeded;
+  const initial = createInitialLocalState();
+  globalForDb.__bipostLocalState = initial;
+  await writeLocalState(initial);
+  return initial;
 }
 
-async function persistState(state: DatabaseState): Promise<void> {
-  globalForStore.__bipostState = state;
-
-  const redis = getRedisClient();
-  if (redis) {
-    try {
-      await redis.set(REDIS_KEY, state);
-      return;
-    } catch (err) {
-      console.error("[bipost] Upstash Redis write error:", err);
-    }
-  }
-
+async function writeLocalState(state: LocalState): Promise<void> {
+  globalForDb.__bipostLocalState = state;
   const filePath = getLocalFilePath();
   try {
     await fs.mkdir(path.dirname(filePath), { recursive: true });
     await fs.writeFile(filePath, JSON.stringify(state, null, 2), "utf-8");
   } catch (err) {
     console.error("[bipost] Local JSON write error:", err);
+  }
+}
+
+/* ==================== ATOMIC COLLECTION PRIMITIVES ==================== */
+
+async function ensureSeeded(): Promise<void> {
+  const redis = getRedis();
+  if (redis) {
+    if (!globalForDb.__bipostSeeded) {
+      globalForDb.__bipostSeeded = (async () => {
+        const already = await redis.get<boolean>(`${REDIS_PREFIX}seeded`);
+        if (already) return;
+        // Atomically claim initialization once using SET NX
+        const claimed = await redis.set(`${REDIS_PREFIX}seeded`, true, {
+          nx: true,
+        });
+        if (claimed) {
+          await Promise.all([
+            redis.set(`${REDIS_PREFIX}posts`, createSeedPosts()),
+            redis.set(`${REDIS_PREFIX}votes`, {}),
+            redis.set(`${REDIS_PREFIX}chat`, createSeedChat()),
+            redis.set(`${REDIS_PREFIX}dms`, createSeedDms()),
+            redis.set(`${REDIS_PREFIX}users`, []),
+          ]);
+        }
+      })();
+    }
+    await globalForDb.__bipostSeeded;
+    return;
+  }
+
+  const pool = getPgPool();
+  if (pool) {
+    await ensurePgTable(pool);
+    if (!globalForDb.__bipostSeeded) {
+      globalForDb.__bipostSeeded = (async () => {
+        const client = await pool.connect();
+        try {
+          await client.query("BEGIN");
+          const now = Date.now();
+          const res = await client.query(
+            `INSERT INTO bipost_kv (key, value, updated_at)
+             VALUES ('seeded', 'true'::jsonb, $1)
+             ON CONFLICT (key) DO NOTHING
+             RETURNING key`,
+            [now]
+          );
+          if (res.rowCount && res.rowCount > 0) {
+            const seeds: Array<[CollectionKey, unknown]> = [
+              ["posts", createSeedPosts()],
+              ["votes", {}],
+              ["chat", createSeedChat()],
+              ["dms", createSeedDms()],
+              ["users", []],
+              ["presence", {}],
+            ];
+            for (const [k, v] of seeds) {
+              await client.query(
+                `INSERT INTO bipost_kv (key, value, updated_at)
+                 VALUES ($1, $2::jsonb, $3)
+                 ON CONFLICT (key) DO NOTHING`,
+                [k, JSON.stringify(v), now]
+              );
+            }
+          }
+          await client.query("COMMIT");
+        } catch (err) {
+          await client.query("ROLLBACK");
+          throw err;
+        } finally {
+          client.release();
+        }
+      })();
+    }
+    await globalForDb.__bipostSeeded;
+    return;
+  }
+
+  await withLocalLock(async () => {
+    await readLocalState();
+  });
+}
+
+async function getCollection<T>(key: CollectionKey, fallback: T): Promise<T> {
+  await ensureSeeded();
+
+  const redis = getRedis();
+  if (redis) {
+    const val = await redis.get<T>(`${REDIS_PREFIX}${key}`);
+    return val ?? fallback;
+  }
+
+  const pool = getPgPool();
+  if (pool) {
+    const res = await pool.query<{ value: T }>(
+      "SELECT value FROM bipost_kv WHERE key = $1",
+      [key]
+    );
+    return res.rows[0]?.value ?? fallback;
+  }
+
+  return withLocalLock(async () => {
+    const state = await readLocalState();
+    return (state[key] as unknown as T) ?? fallback;
+  });
+}
+
+async function updateCollection<T, R>(
+  key: CollectionKey,
+  fallback: T,
+  updater: (current: T) => { next: T; result: R }
+): Promise<R> {
+  await ensureSeeded();
+
+  const redis = getRedis();
+  if (redis) {
+    const current = (await redis.get<T>(`${REDIS_PREFIX}${key}`)) ?? fallback;
+    const { next, result } = updater(current);
+    await redis.set(`${REDIS_PREFIX}${key}`, next);
+    return result;
+  }
+
+  const pool = getPgPool();
+  if (pool) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const res = await client.query<{ value: T }>(
+        "SELECT value FROM bipost_kv WHERE key = $1 FOR UPDATE",
+        [key]
+      );
+      const current = res.rows[0]?.value ?? fallback;
+      const { next, result } = updater(current);
+      await client.query(
+        `INSERT INTO bipost_kv (key, value, updated_at)
+         VALUES ($1, $2::jsonb, $3)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`,
+        [key, JSON.stringify(next), Date.now()]
+      );
+      await client.query("COMMIT");
+      return result;
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  return withLocalLock(async () => {
+    const state = await readLocalState();
+    const current = (state[key] as unknown as T) ?? fallback;
+    const { next, result } = updater(current);
+    (state as unknown as Record<string, unknown>)[key] = next;
+    await writeLocalState(state);
+    return result;
+  });
+}
+
+async function touchPresence(actorId?: string): Promise<number> {
+  const now = Date.now();
+  const cutoff = now - 90_000;
+
+  const redis = getRedis();
+  if (redis) {
+    try {
+      const pKey = `${REDIS_PREFIX}presence`;
+      if (actorId) {
+        await redis.zadd(pKey, { score: now, member: actorId });
+      }
+      await redis.zremrangebyscore(pKey, 0, cutoff);
+      const count = await redis.zcard(pKey);
+      return Math.max(1, count);
+    } catch {
+      return 1;
+    }
+  }
+
+  try {
+    return await updateCollection<PresenceMap, number>(
+      "presence",
+      {},
+      (current) => {
+        const next: PresenceMap = {};
+        for (const [k, ts] of Object.entries(current)) {
+          if (ts >= cutoff) next[k] = ts;
+        }
+        if (actorId) {
+          next[actorId] = now;
+        }
+        return {
+          next,
+          result: Math.max(1, Object.keys(next).length),
+        };
+      }
+    );
+  } catch {
+    return 1;
   }
 }
 
@@ -181,7 +446,6 @@ export async function authenticateUser(input: {
     throw new Error("Kullanıcı adı ve şifre zorunludur.");
   }
 
-  // Built-in Admin check
   const admin = getAdminCredentials();
   if (username === admin.username) {
     if (!timingSafeStringEqual(password, admin.password)) {
@@ -196,8 +460,8 @@ export async function authenticateUser(input: {
     };
   }
 
-  const state = await readState();
-  const user = state.users.find((u) => u.username === username);
+  const users = await getCollection<StoredUser[]>("users", []);
+  const user = users.find((u) => u.username === username);
   if (!user || !verifyPassword(password, user.passwordHash)) {
     throw new Error("Kullanıcı adı veya şifre hatalı.");
   }
@@ -230,52 +494,39 @@ export async function registerUser(input: {
     throw new Error("Bu kullanıcı adı sistem tarafından ayrılmıştır.");
   }
 
-  const state = await readState();
-  if (state.users.some((u) => u.username === username)) {
-    throw new Error("Bu kullanıcı adı zaten alınmış.");
-  }
-
-  const newUser: StoredUser = {
-    uid: `u-${crypto.randomUUID().slice(0, 10)}`,
-    username,
-    handle: `@${username}`,
-    contact: (input.contact ?? "").trim().slice(0, 120),
-    passwordHash: hashPassword(password),
-    isAdmin: false,
-    createdAt: Date.now(),
-  };
-
-  state.users.push(newUser);
-  await persistState(state);
-
-  return {
-    uid: newUser.uid,
-    username: newUser.username,
-    handle: newUser.handle,
-    contact: newUser.contact,
-    isAdmin: false,
-  };
-}
-
-/* ==================== PRESENCE & BOARD ==================== */
-
-function touchPresence(state: DatabaseState, actorId?: string): number {
-  const now = Date.now();
-  const cutoff = now - 90_000;
-  for (const key of Object.keys(state.presence)) {
-    if (state.presence[key] < cutoff) {
-      delete state.presence[key];
+  return updateCollection<StoredUser[], AuthSession>("users", [], (users) => {
+    if (users.some((u) => u.username === username)) {
+      throw new Error("Bu kullanıcı adı zaten alınmış.");
     }
-  }
-  if (actorId) {
-    state.presence[actorId] = now;
-  }
-  return Math.max(1, Object.keys(state.presence).length);
+
+    const newUser: StoredUser = {
+      uid: `u-${crypto.randomUUID().slice(0, 10)}`,
+      username,
+      handle: `@${username}`,
+      contact: (input.contact ?? "").trim().slice(0, 120),
+      passwordHash: hashPassword(password),
+      isAdmin: false,
+      createdAt: Date.now(),
+    };
+
+    return {
+      next: [...users, newUser],
+      result: {
+        uid: newUser.uid,
+        username: newUser.username,
+        handle: newUser.handle,
+        contact: newUser.contact,
+        isAdmin: false,
+      },
+    };
+  });
 }
+
+/* ==================== BOARD & POSTS ==================== */
 
 function toClientPost(
   stored: StoredPost,
-  votesMap: Record<string, Record<string, -1 | 1>>,
+  votesMap: VotesMap,
   actorId?: string,
   isAdmin = false
 ): Post {
@@ -333,19 +584,19 @@ export async function getBoardSnapshot(params: {
   category?: string;
   sort?: "newest" | "popular";
 }) {
-  const state = await readState();
-  const onlineCount = touchPresence(state, params.actorId);
-  if (params.actorId) {
-    void persistState(state);
-  }
+  const [posts, votes, onlineCount] = await Promise.all([
+    getCollection<StoredPost[]>("posts", []),
+    getCollection<VotesMap>("votes", {}),
+    touchPresence(params.actorId),
+  ]);
 
-  const hashtags = computeHashtags(state.posts);
+  const hashtags = computeHashtags(posts);
 
   const q = (params.query ?? "").toLocaleLowerCase("tr-TR").trim();
   const tag = (params.tag ?? "").toLocaleLowerCase("tr-TR").trim();
   const category = (params.category ?? "").trim();
 
-  let filtered = state.posts.filter((p) => {
+  let filtered = posts.filter((p) => {
     const matchTag = !tag || p.text.toLocaleLowerCase("tr-TR").includes(tag);
     const matchCategory = !category || p.category === category;
     const matchQuery =
@@ -368,9 +619,9 @@ export async function getBoardSnapshot(params: {
 
   return {
     posts: filtered.map((p) =>
-      toClientPost(p, state.votes, params.actorId, Boolean(params.isAdmin))
+      toClientPost(p, votes, params.actorId, Boolean(params.isAdmin))
     ),
-    totalPosts: state.posts.length,
+    totalPosts: posts.length,
     hashtags,
     onlineCount,
     storageMode: getStorageMode(),
@@ -390,7 +641,7 @@ export async function createPost(input: {
   color?: string;
   actorId?: string;
   isAdmin?: boolean;
-}): Promise<Post> {
+}): Promise<{ post: Post; hashtags: HashtagCount[] }> {
   const cleanText = input.text.trim();
   if (!cleanText) {
     throw new Error("Lütfen bir ileti yazın.");
@@ -420,9 +671,7 @@ export async function createPost(input: {
     ? (input.color as BandColorId)
     : "indigo";
 
-  const state = await readState();
   const id = `post-${crypto.randomUUID().slice(0, 8)}`;
-
   const newPost: StoredPost = {
     id,
     author: normalizeHandle(input.author, "@misafir"),
@@ -443,39 +692,69 @@ export async function createPost(input: {
     ownerClientId: input.actorId,
   };
 
-  state.posts.unshift(newPost);
-  if (state.posts.length > 150) {
-    state.posts = state.posts.slice(0, 150);
-  }
+  const { hashtags } = await updateCollection<
+    StoredPost[],
+    { hashtags: HashtagCount[] }
+  >("posts", [], (posts) => {
+    const next = [newPost, ...posts].slice(0, 150);
+    return { next, result: { hashtags: computeHashtags(next) } };
+  });
 
+  let votes: VotesMap = {};
   if (input.actorId) {
-    state.votes[id] = { [input.actorId]: 1 };
+    votes = await updateCollection<VotesMap, VotesMap>("votes", {}, (curr) => {
+      const next = { ...curr, [id]: { [input.actorId!]: 1 as const } };
+      return { next, result: next };
+    });
   }
 
-  await persistState(state);
-  return toClientPost(
-    newPost,
-    state.votes,
-    input.actorId,
-    Boolean(input.isAdmin)
-  );
+  return {
+    post: toClientPost(newPost, votes, input.actorId, Boolean(input.isAdmin)),
+    hashtags,
+  };
 }
 
 export async function deletePost(
   postId: string,
   actorId?: string,
   isAdmin = false
-): Promise<boolean> {
-  const state = await readState();
-  const idx = state.posts.findIndex((p) => p.id === postId);
-  if (idx === -1) return false;
-  if (!isAdmin && (!actorId || state.posts[idx].ownerClientId !== actorId)) {
-    throw new Error("Yalnızca kendi eklediğiniz ilanları silebilirsiniz.");
+): Promise<{ deleted: boolean; hashtags: HashtagCount[] }> {
+  const result = await updateCollection<
+    StoredPost[],
+    { deleted: boolean; hashtags: HashtagCount[] }
+  >("posts", [], (posts) => {
+    const idx = posts.findIndex((p) => p.id === postId);
+    if (idx === -1) {
+      return {
+        next: posts,
+        result: { deleted: false, hashtags: computeHashtags(posts) },
+      };
+    }
+    if (!isAdmin && (!actorId || posts[idx].ownerClientId !== actorId)) {
+      throw new Error("Yalnızca kendi eklediğiniz ilanları silebilirsiniz.");
+    }
+    const next = posts.filter((p) => p.id !== postId);
+    return {
+      next,
+      result: { deleted: true, hashtags: computeHashtags(next) },
+    };
+  });
+
+  if (result.deleted) {
+    await Promise.all([
+      updateCollection<VotesMap, void>("votes", {}, (curr) => {
+        const next = { ...curr };
+        delete next[postId];
+        return { next, result: undefined };
+      }),
+      updateCollection<DirectMessage[], void>("dms", [], (dms) => ({
+        next: dms.filter((d) => d.postId !== postId),
+        result: undefined,
+      })),
+    ]);
   }
-  state.posts.splice(idx, 1);
-  delete state.votes[postId];
-  await persistState(state);
-  return true;
+
+  return result;
 }
 
 export async function votePost(
@@ -484,27 +763,42 @@ export async function votePost(
   delta: -1 | 1,
   isAdmin = false
 ): Promise<Post> {
-  const state = await readState();
-  const post = state.posts.find((p) => p.id === postId);
-  if (!post) {
-    throw new Error("İlan bulunamadı.");
-  }
+  const { prev, nextVotes } = await updateCollection<
+    VotesMap,
+    { prev: -1 | 0 | 1; nextVotes: VotesMap }
+  >("votes", {}, (curr) => {
+    const postVotes = { ...(curr[postId] ?? {}) };
+    const previous: -1 | 0 | 1 = postVotes[actorId] ?? 0;
+    if (previous === delta) {
+      delete postVotes[actorId];
+    } else {
+      postVotes[actorId] = delta;
+    }
+    const next = { ...curr, [postId]: postVotes };
+    return { next, result: { prev: previous, nextVotes: next } };
+  });
 
-  if (!state.votes[postId]) {
-    state.votes[postId] = {};
-  }
+  const voteDiff = prev === delta ? -delta : delta - prev;
 
-  const prev = state.votes[postId][actorId] ?? 0;
-  if (prev === delta) {
-    post.votes -= delta;
-    delete state.votes[postId][actorId];
-  } else {
-    post.votes += delta - prev;
-    state.votes[postId][actorId] = delta;
-  }
+  const updatedPost = await updateCollection<StoredPost[], StoredPost>(
+    "posts",
+    [],
+    (posts) => {
+      const idx = posts.findIndex((p) => p.id === postId);
+      if (idx === -1) {
+        throw new Error("İlan bulunamadı.");
+      }
+      const nextPost: StoredPost = {
+        ...posts[idx],
+        votes: posts[idx].votes + voteDiff,
+      };
+      const next = [...posts];
+      next[idx] = nextPost;
+      return { next, result: nextPost };
+    }
+  );
 
-  await persistState(state);
-  return toClientPost(post, state.votes, actorId, isAdmin);
+  return toClientPost(updatedPost, nextVotes, actorId, isAdmin);
 }
 
 export async function addComment(
@@ -522,12 +816,6 @@ export async function addComment(
     throw new Error("Yorum en fazla 280 karakter olabilir.");
   }
 
-  const state = await readState();
-  const post = state.posts.find((p) => p.id === postId);
-  if (!post) {
-    throw new Error("İlan bulunamadı.");
-  }
-
   const comment: PostComment = {
     id: `c-${crypto.randomUUID().slice(0, 8)}`,
     author: normalizeHandle(author, "@misafir"),
@@ -536,10 +824,27 @@ export async function addComment(
     ownerId: actorId,
   };
 
-  post.comments.push(comment);
-  await persistState(state);
+  const updatedPost = await updateCollection<StoredPost[], StoredPost>(
+    "posts",
+    [],
+    (posts) => {
+      const idx = posts.findIndex((p) => p.id === postId);
+      if (idx === -1) {
+        throw new Error("İlan bulunamadı.");
+      }
+      const nextPost: StoredPost = {
+        ...posts[idx],
+        comments: [...posts[idx].comments, comment],
+      };
+      const next = [...posts];
+      next[idx] = nextPost;
+      return { next, result: nextPost };
+    }
+  );
+
+  const votes = await getCollection<VotesMap>("votes", {});
   return {
-    post: toClientPost(post, state.votes, actorId, isAdmin),
+    post: toClientPost(updatedPost, votes, actorId, isAdmin),
     comment: { ...comment, canDelete: true },
   };
 }
@@ -550,35 +855,44 @@ export async function deleteComment(
   actorId?: string,
   isAdmin = false
 ): Promise<Post> {
-  const state = await readState();
-  const post = state.posts.find((p) => p.id === postId);
-  if (!post) {
-    throw new Error("İlan bulunamadı.");
-  }
-  const idx = post.comments.findIndex((c) => c.id === commentId);
-  if (idx === -1) {
-    throw new Error("Yorum bulunamadı.");
-  }
-  const target = post.comments[idx];
-  if (!isAdmin && (!actorId || target.ownerId !== actorId)) {
-    throw new Error("Bu yorumu silme yetkiniz yok.");
-  }
+  const updatedPost = await updateCollection<StoredPost[], StoredPost>(
+    "posts",
+    [],
+    (posts) => {
+      const idx = posts.findIndex((p) => p.id === postId);
+      if (idx === -1) {
+        throw new Error("İlan bulunamadı.");
+      }
+      const target = posts[idx].comments.find((c) => c.id === commentId);
+      if (!target) {
+        throw new Error("Yorum bulunamadı.");
+      }
+      if (!isAdmin && (!actorId || target.ownerId !== actorId)) {
+        throw new Error("Bu yorumu silme yetkiniz yok.");
+      }
+      const nextPost: StoredPost = {
+        ...posts[idx],
+        comments: posts[idx].comments.filter((c) => c.id !== commentId),
+      };
+      const next = [...posts];
+      next[idx] = nextPost;
+      return { next, result: nextPost };
+    }
+  );
 
-  post.comments.splice(idx, 1);
-  await persistState(state);
-  return toClientPost(post, state.votes, actorId, isAdmin);
+  const votes = await getCollection<VotesMap>("votes", {});
+  return toClientPost(updatedPost, votes, actorId, isAdmin);
 }
 
 /* ==================== LIVE CHAT ==================== */
 
 export async function getChatSnapshot(actorId?: string, isAdmin = false) {
-  const state = await readState();
-  const onlineCount = touchPresence(state, actorId);
-  if (actorId) {
-    void persistState(state);
-  }
+  const [chat, onlineCount] = await Promise.all([
+    getCollection<ChatMessage[]>("chat", []),
+    touchPresence(actorId),
+  ]);
   return {
-    messages: state.chat.map((m) => ({
+    messages: chat.map((m) => ({
       ...m,
       canDelete: Boolean(isAdmin || (actorId && m.ownerId === actorId)),
     })),
@@ -600,7 +914,6 @@ export async function addChatMessage(input: {
     throw new Error("Mesaj en fazla 300 karakter olabilir.");
   }
 
-  const state = await readState();
   const author = normalizeHandle(input.author, "@sen");
   let hash = 0;
   for (let i = 0; i < author.length; i++) {
@@ -620,12 +933,12 @@ export async function addChatMessage(input: {
     ownerId: input.actorId,
   };
 
-  state.chat.push(message);
-  if (state.chat.length > 100) {
-    state.chat = state.chat.slice(-100);
-  }
-  touchPresence(state, input.actorId);
-  await persistState(state);
+  await updateCollection<ChatMessage[], void>("chat", [], (chat) => ({
+    next: [...chat, message].slice(-100),
+    result: undefined,
+  }));
+
+  void touchPresence(input.actorId);
   return { ...message, canDelete: true };
 }
 
@@ -634,15 +947,17 @@ export async function deleteChatMessage(
   actorId?: string,
   isAdmin = false
 ): Promise<boolean> {
-  const state = await readState();
-  const idx = state.chat.findIndex((m) => m.id === messageId);
-  if (idx === -1) return false;
-  if (!isAdmin && (!actorId || state.chat[idx].ownerId !== actorId)) {
-    throw new Error("Bu sohbet mesajını silme yetkiniz yok.");
-  }
-  state.chat.splice(idx, 1);
-  await persistState(state);
-  return true;
+  return updateCollection<ChatMessage[], boolean>("chat", [], (chat) => {
+    const target = chat.find((m) => m.id === messageId);
+    if (!target) return { next: chat, result: false };
+    if (!isAdmin && (!actorId || target.ownerId !== actorId)) {
+      throw new Error("Bu sohbet mesajını silme yetkiniz yok.");
+    }
+    return {
+      next: chat.filter((m) => m.id !== messageId),
+      result: true,
+    };
+  });
 }
 
 /* ==================== DIRECT MESSAGES ==================== */
@@ -652,10 +967,10 @@ export async function getDirectMessages(params: {
   actorId?: string;
   isAdmin?: boolean;
 }): Promise<DirectMessage[]> {
-  const state = await readState();
+  const dms = await getCollection<DirectMessage[]>("dms", []);
 
   if (params.isAdmin) {
-    return [...state.dms]
+    return [...dms]
       .sort((a, b) => b.timestamp - a.timestamp)
       .map((dm) => ({ ...dm, canDelete: true }));
   }
@@ -664,7 +979,7 @@ export async function getDirectMessages(params: {
     ? normalizeHandle(params.handle, "").toLocaleLowerCase("tr-TR")
     : "";
 
-  return state.dms
+  return dms
     .filter((dm) => {
       const byClient =
         Boolean(params.actorId) && dm.senderClientId === params.actorId;
@@ -701,7 +1016,6 @@ export async function sendDirectMessage(input: {
     throw new Error("Özel mesaj en fazla 400 karakter olabilir.");
   }
 
-  const state = await readState();
   const from = normalizeHandle(input.from, "@sen");
   const to = normalizeHandle(input.to, "@kullanici");
   const now = Date.now();
@@ -718,27 +1032,29 @@ export async function sendDirectMessage(input: {
     senderClientId: input.actorId,
   };
 
-  state.dms.unshift(dm);
-  if (state.dms.length > 200) {
-    state.dms = state.dms.slice(0, 200);
-  }
+  await updateCollection<DirectMessage[], void>("dms", [], (dms) => ({
+    next: [dm, ...dms].slice(0, 200),
+    result: undefined,
+  }));
 
   if (input.alsoPostToChat) {
-    state.chat.push({
-      id: `chat-${crypto.randomUUID().slice(0, 8)}`,
-      author: `${from} → ${to}`,
-      text: cleanText,
-      time: formatClockTR(now),
-      timestamp: now,
-      color: input.isAdmin ? "text-amber-600" : "text-indigo-600",
-      ownerId: input.actorId,
-    });
-    if (state.chat.length > 100) {
-      state.chat = state.chat.slice(-100);
-    }
+    await updateCollection<ChatMessage[], void>("chat", [], (chat) => ({
+      next: [
+        ...chat,
+        {
+          id: `chat-${crypto.randomUUID().slice(0, 8)}`,
+          author: `${from} → ${to}`,
+          text: cleanText,
+          time: formatClockTR(now),
+          timestamp: now,
+          color: input.isAdmin ? "text-amber-600" : "text-indigo-600",
+          ownerId: input.actorId,
+        },
+      ].slice(-100),
+      result: undefined,
+    }));
   }
 
-  await persistState(state);
   return { ...dm, canDelete: true };
 }
 
@@ -747,13 +1063,15 @@ export async function deleteDirectMessage(
   actorId?: string,
   isAdmin = false
 ): Promise<boolean> {
-  const state = await readState();
-  const idx = state.dms.findIndex((m) => m.id === dmId);
-  if (idx === -1) return false;
-  if (!isAdmin && (!actorId || state.dms[idx].senderClientId !== actorId)) {
-    throw new Error("Bu özel mesajı silme yetkiniz yok.");
-  }
-  state.dms.splice(idx, 1);
-  await persistState(state);
-  return true;
+  return updateCollection<DirectMessage[], boolean>("dms", [], (dms) => {
+    const target = dms.find((m) => m.id === dmId);
+    if (!target) return { next: dms, result: false };
+    if (!isAdmin && (!actorId || target.senderClientId !== actorId)) {
+      throw new Error("Bu özel mesajı silme yetkiniz yok.");
+    }
+    return {
+      next: dms.filter((m) => m.id !== dmId),
+      result: true,
+    };
+  });
 }

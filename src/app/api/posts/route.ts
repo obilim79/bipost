@@ -48,7 +48,7 @@ export async function POST(request: NextRequest) {
       request.headers.get("x-bipost-client") ||
       (typeof body.clientId === "string" ? body.clientId : undefined);
 
-    const post = await createPost({
+    const { post, hashtags } = await createPost({
       author: session?.handle || body.author,
       contact: body.contact || session?.contact,
       category: body.category,
@@ -63,7 +63,7 @@ export async function POST(request: NextRequest) {
       isAdmin: Boolean(session?.isAdmin),
     });
 
-    return NextResponse.json({ post }, { status: 201 });
+    return NextResponse.json({ post, hashtags }, { status: 201 });
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "İlan yayınlanamadı.";

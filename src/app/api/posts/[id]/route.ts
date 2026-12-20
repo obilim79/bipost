@@ -14,11 +14,15 @@ export async function DELETE(
     const actorId =
       session?.uid || request.headers.get("x-bipost-client") || undefined;
 
-    const deleted = await deletePost(id, actorId, Boolean(session?.isAdmin));
+    const { deleted, hashtags } = await deletePost(
+      id,
+      actorId,
+      Boolean(session?.isAdmin)
+    );
     if (!deleted) {
       return NextResponse.json({ error: "İlan bulunamadı." }, { status: 404 });
     }
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, hashtags });
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "İlan silinemedi.";
