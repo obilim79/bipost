@@ -1,13 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getServerSession } from "@/lib/auth";
 import { getDirectMessages, sendDirectMessage } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
-    const clientId = request.headers.get("x-bipost-client") || undefined;
-    const handle = request.nextUrl.searchParams.get("handle") || undefined;
-    const messages = await getDirectMessages({ handle, clientId });
+    const session = await getServerSession();
+    const actorId =
+      session?.uid || request.headers.get("x-bipost-client") || undefined;
+    const handle =
+      session?.handle ||
+      request.nextUrl.searchParams.get("handle") ||
+      undefined;
+    const messages = await getDirectMessages({
+      handle,
+      actorId,
+      isAdmin: Boolean(session?.isAdmin),
+    });
     return NextResponse.json(
       { messages },
       { headers: { "Cache-Control": "no-store" } }
@@ -23,20 +33,25 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const session = await getServerSession();
     const body = await request.json();
-    const clientId =
+    const actorId =
+      session?.uid ||
       request.headers.get("x-bipost-client") ||
       (typeof body.clientId === "string" ? body.clientId : "anon");
 
     const dm = await sendDirectMessage({
-      from: typeof body.from === "string" ? body.from : undefined,
+      from:
+        session?.handle ||
+        (typeof body.from === "string" ? body.from : undefined),
       to: typeof body.to === "string" ? body.to : "",
       text: typeof body.text === "string" ? body.text : "",
       postId: typeof body.postId === "string" ? body.postId : undefined,
       postSnippet:
         typeof body.postSnippet === "string" ? body.postSnippet : undefined,
-      clientId,
+      actorId,
       alsoPostToChat: Boolean(body.alsoPostToChat),
+      isAdmin: Boolean(session?.isAdmin),
     });
 
     return NextResponse.json({ message: dm }, { status: 201 });

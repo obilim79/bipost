@@ -96,6 +96,8 @@ export interface PostComment {
   author: string;
   text: string;
   timestamp: number;
+  ownerId?: string;
+  canDelete?: boolean;
 }
 
 export interface Post {
@@ -128,6 +130,8 @@ export interface ChatMessage {
   time: string;
   timestamp: number;
   color: string;
+  ownerId?: string;
+  canDelete?: boolean;
 }
 
 export interface DirectMessage {
@@ -140,6 +144,7 @@ export interface DirectMessage {
   time: string;
   timestamp: number;
   senderClientId: string;
+  canDelete?: boolean;
 }
 
 export interface HashtagCount {
@@ -152,3 +157,22 @@ export interface UserProfile {
   handle: string;
   contact: string;
 }
+
+export interface AuthSession {
+  uid: string;
+  username: string;
+  handle: string;
+  contact: string;
+  isAdmin: boolean;
+}
+
+export interface StoredUser {
+  uid: string;
+  username: string;
+  handle: string;
+  contact: string;
+  passwordHash: string;
+  isAdmin: boolean;
+  createdAt: number;
+}
+

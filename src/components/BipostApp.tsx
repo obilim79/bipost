@@ -6,6 +6,7 @@ import {
   ChartBar,
   ChatsCircle,
   CheckCircle,
+  Crown,
   EnvelopeSimple,
   Hash,
   MagnifyingGlass,
@@ -13,12 +14,14 @@ import {
   NoteBlank,
   Plus,
   PushPin,
+  SignIn,
   Tag,
   UserCircle,
   X,
 } from "@phosphor-icons/react";
 import {
   CATEGORIES,
+  type AuthSession,
   type BandColorId,
   type ChatMessage,
   type DirectMessage,
@@ -32,53 +35,45 @@ import { PostCard } from "./PostCard";
 import { ChatPanel } from "./ChatPanel";
 import { ContactModal } from "./ContactModal";
 import { DmDrawer } from "./DmDrawer";
-import { ProfileModal } from "./ProfileModal";
+import { AuthModal } from "./AuthModal";
 
 interface BipostAppProps {
   initialPosts: Post[];
   initialHashtags: HashtagCount[];
   initialChat: ChatMessage[];
   initialOnlineCount: number;
+  initialUser: AuthSession | null;
 }
 
-const PROFILE_STORAGE_KEY = "bipost_profile_v1";
+const CLIENT_ID_STORAGE_KEY = "bipost_client_id_v1";
 
-function getOrCreateClientProfile(): {
-  clientId: string;
-  handle: string;
-  contact: string;
-} {
-  if (typeof window === "undefined") {
-    return { clientId: "", handle: "@misafir", contact: "" };
-  }
+function getOrCreateClientId(): string {
+  if (typeof window === "undefined") return "";
   try {
-    const raw = window.localStorage.getItem(PROFILE_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed.clientId) {
-        return {
-          clientId: String(parsed.clientId),
-          handle: String(parsed.handle || "@misafir"),
-          contact: String(parsed.contact || ""),
-        };
+    const existing = window.localStorage.getItem(CLIENT_ID_STORAGE_KEY);
+    if (existing) return existing;
+    const legacyRaw = window.localStorage.getItem("bipost_profile_v1");
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw);
+      if (legacy?.clientId) {
+        window.localStorage.setItem(CLIENT_ID_STORAGE_KEY, String(legacy.clientId));
+        return String(legacy.clientId);
       }
     }
   } catch {
-    // ignore storage errors
+    // ignore
   }
 
   const clientId =
     typeof crypto !== "undefined" && "randomUUID" in crypto
       ? crypto.randomUUID()
       : `c-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-
-  const profile = { clientId, handle: "@misafir", contact: "" };
   try {
-    window.localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+    window.localStorage.setItem(CLIENT_ID_STORAGE_KEY, clientId);
   } catch {
     // ignore
   }
-  return profile;
+  return clientId;
 }
 
 export function BipostApp({
@@ -86,7 +81,10 @@ export function BipostApp({
   initialHashtags,
   initialChat,
   initialOnlineCount,
+  initialUser,
 }: BipostAppProps) {
+  const [user, setUser] = useState<AuthSession | null>(initialUser);
+  const [clientId, setClientId] = useState("");
   const [posts, setPosts] = useState<Post[]>(initialPosts);
   const [hashtags, setHashtags] = useState<HashtagCount[]>(initialHashtags);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>(initialChat);
@@ -103,23 +101,21 @@ export function BipostApp({
 
   const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
   const [dmDrawerOpen, setDmDrawerOpen] = useState(false);
-  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [contactPost, setContactPost] = useState<Post | null>(null);
   const [lightbox, setLightbox] = useState<{
     src: string;
     caption: string;
   } | null>(null);
 
-  const [profile, setProfile] = useState({
-    clientId: "",
-    handle: "@misafir",
-    contact: "",
-  });
-
   const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const activeHandle = user?.handle || "@misafir";
+  const activeContact = user?.contact || "";
+  const isAdmin = Boolean(user?.isAdmin);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -127,13 +123,12 @@ export function BipostApp({
     toastTimerRef.current = setTimeout(() => setToast(null), 2600);
   }, []);
 
-  // Load client profile & URL query params (?tag=, ?post=) after mount
+  // Load client ID & URL query params (?tag=, ?post=) after mount
   useEffect(() => {
     let active = true;
     queueMicrotask(() => {
       if (!active) return;
-      const loaded = getOrCreateClientProfile();
-      setProfile(loaded);
+      setClientId(getOrCreateClientId());
 
       const params = new URLSearchParams(window.location.search);
       const urlTag = params.get("tag");
@@ -161,25 +156,25 @@ export function BipostApp({
 
   const authHeaders = useCallback(
     (clientIdOverride?: string): HeadersInit => {
-      const id = clientIdOverride ?? profile.clientId;
+      const id = clientIdOverride ?? clientId;
       return id ? { "x-bipost-client": id } : {};
     },
-    [profile.clientId]
+    [clientId]
   );
 
   const syncBoard = useCallback(
     async (silent = true, clientIdOverride?: string) => {
-      const cid = clientIdOverride ?? profile.clientId;
+      const cid = clientIdOverride ?? clientId;
       if (!cid) return;
       if (!silent) setRefreshing(true);
       try {
         const [postsRes, chatRes, dmRes] = await Promise.all([
           fetch("/api/posts", { headers: authHeaders(cid), cache: "no-store" }),
           fetch("/api/chat", { headers: authHeaders(cid), cache: "no-store" }),
-          fetch(
-            `/api/dm?handle=${encodeURIComponent(profile.handle || "@misafir")}`,
-            { headers: authHeaders(cid), cache: "no-store" }
-          ),
+          fetch(`/api/dm?handle=${encodeURIComponent(activeHandle)}`, {
+            headers: authHeaders(cid),
+            cache: "no-store",
+          }),
         ]);
 
         if (postsRes.ok) {
@@ -207,19 +202,19 @@ export function BipostApp({
         if (!silent) setRefreshing(false);
       }
     },
-    [authHeaders, profile.clientId, profile.handle, showToast]
+    [authHeaders, clientId, activeHandle, showToast]
   );
 
-  // Initial sync with clientId (to load personal votes, canDelete flags, and DMs) + live polling
+  // Initial sync & live polling
   useEffect(() => {
-    if (!profile.clientId) return;
+    if (!clientId) return;
     const initialTimer = setTimeout(() => {
-      void syncBoard(true, profile.clientId);
+      void syncBoard(true, clientId);
     }, 0);
 
     const interval = setInterval(() => {
       if (document.visibilityState === "visible") {
-        void syncBoard(true, profile.clientId);
+        void syncBoard(true, clientId);
       }
     }, 4500);
 
@@ -227,7 +222,7 @@ export function BipostApp({
       clearTimeout(initialTimer);
       clearInterval(interval);
     };
-  }, [profile.clientId, syncBoard]);
+  }, [clientId, syncBoard]);
 
   // Escape key closes modals/drawers
   useEffect(() => {
@@ -236,7 +231,7 @@ export function BipostApp({
         setContactPost(null);
         setChatDrawerOpen(false);
         setDmDrawerOpen(false);
-        setProfileModalOpen(false);
+        setAuthModalOpen(false);
         setLightbox(null);
       }
     }
@@ -288,16 +283,71 @@ export function BipostApp({
     setTimeout(() => composerTextareaRef.current?.focus(), 200);
   }
 
-  function handleSaveProfile(handle: string, contact: string) {
-    const updated = { ...profile, handle, contact };
-    setProfile(updated);
+  /* ==================== AUTH HANDLERS ==================== */
+
+  async function handleLogin(
+    username: string,
+    password: string
+  ): Promise<string | null> {
     try {
-      window.localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(updated));
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return data.error || "Giriş yapılamadı.";
+      }
+      setUser(data.user);
+      await syncBoard(true);
+      showToast(
+        data.user.isAdmin
+          ? `Admin girişi yapıldı (${data.user.handle})`
+          : `Hoş geldin, ${data.user.handle}!`
+      );
+      return null;
     } catch {
-      // ignore
+      return "Sunucuya bağlanılamadı.";
     }
-    showToast(`Profil güncellendi: ${handle}`);
   }
+
+  async function handleRegister(
+    username: string,
+    password: string,
+    contact: string
+  ): Promise<string | null> {
+    try {
+      const res = await fetch("/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password, contact }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return data.error || "Kayıt tamamlanamadı.";
+      }
+      setUser(data.user);
+      await syncBoard(true);
+      showToast(`Hesabın oluşturuldu: ${data.user.handle}`);
+      return null;
+    } catch {
+      return "Sunucuya bağlanılamadı.";
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+      setUser(null);
+      await syncBoard(true);
+      showToast("Çıkış yapıldı.");
+    } catch {
+      showToast("Çıkış yapılırken hata oluştu.");
+    }
+  }
+
+  /* ==================== POST / COMMENT / CHAT / DM HANDLERS ==================== */
 
   async function handlePublishPost(payload: {
     author: string;
@@ -326,27 +376,6 @@ export function BipostApp({
         return false;
       }
 
-      // If user typed a custom handle/contact in the composer, remember it
-      if (payload.author && payload.author !== "@misafir") {
-        const normalized = payload.author.startsWith("@")
-          ? payload.author
-          : `@${payload.author}`;
-        const updated = {
-          ...profile,
-          handle: normalized,
-          contact: payload.contact || profile.contact,
-        };
-        setProfile(updated);
-        try {
-          window.localStorage.setItem(
-            PROFILE_STORAGE_KEY,
-            JSON.stringify(updated)
-          );
-        } catch {
-          // ignore
-        }
-      }
-
       setPosts((prev) => [data.post, ...prev]);
       await syncBoard(true);
       showToast("İlanınız panoya asıldı!");
@@ -370,7 +399,7 @@ export function BipostApp({
       }
       setPosts((prev) => prev.filter((p) => p.id !== postId));
       await syncBoard(true);
-      showToast("İlan panodan kaldırıldı.");
+      showToast("İlan silindi.");
     } catch {
       showToast("İlan silinirken hata oluştu.");
     }
@@ -410,7 +439,7 @@ export function BipostApp({
             ...authHeaders(),
           },
           body: JSON.stringify({
-            author: profile.handle || "@misafir",
+            author: activeHandle,
             text,
           }),
         }
@@ -431,6 +460,29 @@ export function BipostApp({
     }
   }
 
+  async function handleDeleteComment(postId: string, commentId: string) {
+    try {
+      const res = await fetch(
+        `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`,
+        {
+          method: "DELETE",
+          headers: authHeaders(),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || "Yorum silinemedi.");
+        return;
+      }
+      setPosts((prev) =>
+        prev.map((p) => (p.id === postId ? data.post : p))
+      );
+      showToast("Yorum silindi.");
+    } catch {
+      showToast("Yorum silinirken hata oluştu.");
+    }
+  }
+
   async function handleSendChat(text: string): Promise<boolean> {
     try {
       const res = await fetch("/api/chat", {
@@ -440,10 +492,7 @@ export function BipostApp({
           ...authHeaders(),
         },
         body: JSON.stringify({
-          author:
-            profile.handle && profile.handle !== "@misafir"
-              ? profile.handle
-              : "@sen",
+          author: user?.handle || "@sen",
           text,
         }),
       });
@@ -464,6 +513,24 @@ export function BipostApp({
     }
   }
 
+  async function handleDeleteChatMessage(messageId: string) {
+    try {
+      const res = await fetch(`/api/chat/${encodeURIComponent(messageId)}`, {
+        method: "DELETE",
+        headers: authHeaders(),
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        showToast(data.error || "Mesaj silinemedi.");
+        return;
+      }
+      setChatMessages((prev) => prev.filter((m) => m.id !== messageId));
+      showToast("Sohbet mesajı silindi.");
+    } catch {
+      showToast("Mesaj silinirken hata oluştu.");
+    }
+  }
+
   async function handleSendDm(payload: {
     to: string;
     text: string;
@@ -479,10 +546,7 @@ export function BipostApp({
           ...authHeaders(),
         },
         body: JSON.stringify({
-          from:
-            profile.handle && profile.handle !== "@misafir"
-              ? profile.handle
-              : "@sen",
+          from: user?.handle || "@sen",
           to: payload.to,
           text: payload.text,
           postId: payload.postId,
@@ -507,6 +571,24 @@ export function BipostApp({
     }
   }
 
+  async function handleDeleteDm(dmId: string) {
+    try {
+      const res = await fetch(`/api/dm/${encodeURIComponent(dmId)}`, {
+        method: "DELETE",
+        headers: authHeaders(),
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        showToast(data.error || "Özel mesaj silinemedi.");
+        return;
+      }
+      setDirectMessages((prev) => prev.filter((m) => m.id !== dmId));
+      showToast("Özel mesaj silindi.");
+    } catch {
+      showToast("Özel mesaj silinirken hata oluştu.");
+    }
+  }
+
   async function handleSharePost(post: Post) {
     const shareUrl = `${window.location.origin}/?post=${encodeURIComponent(post.id)}`;
     try {
@@ -521,21 +603,21 @@ export function BipostApp({
     <div className="min-h-screen flex flex-col">
       {/* Üst Navigasyon */}
       <header className="sticky top-0 z-40 bg-white/90 backdrop-blur-md border-b border-slate-200 shadow-sm">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-3">
           {/* Logo */}
           <button
             type="button"
             onClick={resetFilters}
-            className="flex items-center gap-2.5 cursor-pointer text-left shrink-0"
+            className="flex items-center gap-2 cursor-pointer text-left shrink-0"
           >
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 via-purple-600 to-pink-500 flex items-center justify-center text-white shadow-md">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 via-purple-600 to-pink-500 flex items-center justify-center text-white shadow-md shrink-0">
               <PushPin weight="bold" className="w-5 h-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h1 className="text-lg font-extrabold tracking-tight text-slate-900 leading-none">
                 bi<span className="text-indigo-600">post</span>
               </h1>
-              <p className="text-[10px] font-medium text-slate-500 tracking-wide mt-0.5">
+              <p className="hidden xs:block sm:block text-[10px] font-medium text-slate-500 tracking-wide mt-0.5 truncate">
                 Bi post bırak, haberleşelim.
               </p>
             </div>
@@ -565,24 +647,48 @@ export function BipostApp({
           </div>
 
           {/* Sağ Butonlar */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Giriş Yap / Hesabım (Mobilde de görünür) */}
             <button
               type="button"
-              id="profileBtn"
-              onClick={() => setProfileModalOpen(true)}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-xs font-semibold transition-colors cursor-pointer"
-              title="Pano Profilini Düzenle"
+              id="authBtn"
+              onClick={() => setAuthModalOpen(true)}
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                isAdmin
+                  ? "bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300"
+                  : user
+                    ? "bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200"
+                    : "bg-slate-100 hover:bg-slate-200 text-slate-800"
+              }`}
+              title={user ? "Hesap bilgileri ve çıkış" : "Giriş yap veya kayıt ol"}
             >
-              <UserCircle weight="bold" className="w-4 h-4 text-indigo-600" />
-              <span className="max-w-[96px] truncate">{profile.handle}</span>
+              {isAdmin ? (
+                <Crown weight="fill" className="w-4 h-4 text-amber-600 shrink-0" />
+              ) : user ? (
+                <UserCircle
+                  weight="fill"
+                  className="w-4 h-4 text-indigo-600 shrink-0"
+                />
+              ) : (
+                <SignIn weight="bold" className="w-4 h-4 text-indigo-600 shrink-0" />
+              )}
+              <span className="max-w-[82px] sm:max-w-[110px] truncate">
+                {user ? user.handle : "Giriş"}
+              </span>
+              {isAdmin && (
+                <span className="hidden sm:inline px-1.5 py-0.5 rounded bg-amber-500 text-white text-[9px] font-extrabold tracking-wide">
+                  ADMIN
+                </span>
+              )}
             </button>
 
             <button
               type="button"
               id="dmInboxBtn"
               onClick={() => setDmDrawerOpen(true)}
-              className="relative p-2.5 rounded-xl bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-600 transition-colors flex items-center gap-1.5 font-medium text-sm cursor-pointer"
+              className="relative p-2 sm:p-2.5 rounded-xl bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-600 transition-colors flex items-center gap-1.5 font-medium text-sm cursor-pointer"
               title="Özel Mesajlarım"
+              aria-label="Özel Mesajlarım"
             >
               <EnvelopeSimple weight="bold" className="w-5 h-5" />
               {directMessages.length > 0 && (
@@ -596,10 +702,12 @@ export function BipostApp({
               type="button"
               id="openChatDrawerBtn"
               onClick={() => setChatDrawerOpen(true)}
-              className="relative p-2.5 rounded-xl bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-600 transition-colors flex items-center gap-1.5 font-medium text-sm cursor-pointer"
+              className="relative p-2 sm:p-2.5 rounded-xl bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-600 transition-colors flex items-center gap-1.5 font-medium text-sm cursor-pointer"
+              title="Canlı Sohbet"
+              aria-label="Canlı Sohbet"
             >
               <ChatsCircle weight="bold" className="w-5 h-5" />
-              <span className="hidden sm:inline">Canlı Sohbet</span>
+              <span className="hidden md:inline">Canlı Sohbet</span>
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 absolute -top-0.5 -right-0.5 ring-2 ring-white" />
             </button>
 
@@ -607,14 +715,38 @@ export function BipostApp({
               type="button"
               id="newPostCtaBtn"
               onClick={scrollToComposer}
-              className="px-3.5 sm:px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm shadow-md shadow-indigo-200 transition-all flex items-center gap-1.5 cursor-pointer"
+              className="px-3 sm:px-4 py-2 sm:py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs sm:text-sm shadow-md shadow-indigo-200 transition-all flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
-              <Plus weight="bold" className="w-4 h-4" />
+              <Plus weight="bold" className="w-4 h-4 shrink-0" />
               <span>İlan Ver</span>
             </button>
           </div>
         </div>
       </header>
+
+      {/* Admin Modu Bilgi Şeridi */}
+      {isAdmin && (
+        <div
+          id="adminBanner"
+          className="bg-amber-50 border-b border-amber-200 text-amber-900 text-xs font-medium"
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2 flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5">
+              <Crown weight="fill" className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                <strong>Admin Modu Aktif ({user?.handle}):</strong> Tüm ilanları, yorumları, canlı sohbet mesajlarını ve özel mesajları silebilirsiniz.
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="text-amber-800 hover:text-amber-950 font-bold underline shrink-0 cursor-pointer"
+            >
+              Çıkış
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Ana İçerik Alanı (3 Sütun: Sol Gündem | Orta Akış | Sağ Canlı Chat) */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -754,11 +886,9 @@ export function BipostApp({
 
           {/* İlan / Reklam Oluşturma Kartı */}
           <PostComposer
-            key={`${profile.handle}-${profile.contact}`}
-            defaultAuthor={
-              profile.handle === "@misafir" ? "" : profile.handle
-            }
-            defaultContact={profile.contact}
+            key={`${user?.uid ?? "guest"}-${activeHandle}-${activeContact}`}
+            defaultAuthor={user?.handle || ""}
+            defaultContact={activeContact}
             onPublish={handlePublishPost}
             onToast={showToast}
             textareaRef={composerTextareaRef}
@@ -819,6 +949,7 @@ export function BipostApp({
                   type="button"
                   id="sortNewest"
                   onClick={() => setSortBy("newest")}
+                  title="En yeni ilanları üste al"
                   className={`px-3 py-1 rounded-lg transition-colors cursor-pointer ${
                     sortBy === "newest"
                       ? "bg-slate-900 text-white"
@@ -831,6 +962,7 @@ export function BipostApp({
                   type="button"
                   id="sortPopular"
                   onClick={() => setSortBy("popular")}
+                  title="En çok oy alan ilanları üste al"
                   className={`px-3 py-1 rounded-lg transition-colors cursor-pointer ${
                     sortBy === "popular"
                       ? "bg-slate-900 text-white"
@@ -868,6 +1000,7 @@ export function BipostApp({
                   highlighted={highlightedPostId === post.id}
                   onVote={handleVote}
                   onAddComment={handleAddComment}
+                  onDeleteComment={handleDeleteComment}
                   onDelete={handleDeletePost}
                   onFilterHashtag={handleFilterHashtag}
                   onOpenContact={(p) => setContactPost(p)}
@@ -886,6 +1019,7 @@ export function BipostApp({
             onlineCount={onlineCount}
             variant="desktop"
             onSend={handleSendChat}
+            onDeleteMessage={handleDeleteChatMessage}
           />
         </aside>
       </main>
@@ -903,6 +1037,7 @@ export function BipostApp({
               onlineCount={onlineCount}
               variant="mobile"
               onSend={handleSendChat}
+              onDeleteMessage={handleDeleteChatMessage}
               onClose={() => setChatDrawerOpen(false)}
             />
           </div>
@@ -913,21 +1048,23 @@ export function BipostApp({
       <DmDrawer
         open={dmDrawerOpen}
         messages={directMessages}
-        myHandle={profile.handle}
+        myHandle={activeHandle}
+        isAdmin={isAdmin}
         onClose={() => setDmDrawerOpen(false)}
         onReply={(to, text) =>
           handleSendDm({ to, text, alsoPostToChat: false })
         }
+        onDeleteDm={handleDeleteDm}
       />
 
-      {/* Profil Modalı */}
-      <ProfileModal
-        key={`profile-${profileModalOpen}`}
-        open={profileModalOpen}
-        initialHandle={profile.handle}
-        initialContact={profile.contact}
-        onClose={() => setProfileModalOpen(false)}
-        onSave={handleSaveProfile}
+      {/* Kullanıcı Girişi / Kayıt / Admin Modalı */}
+      <AuthModal
+        open={authModalOpen}
+        user={user}
+        onClose={() => setAuthModalOpen(false)}
+        onLogin={handleLogin}
+        onRegister={handleRegister}
+        onLogout={handleLogout}
       />
 
       {/* İletişim & DM Modalı */}

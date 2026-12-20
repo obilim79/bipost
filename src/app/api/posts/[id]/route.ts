@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getServerSession } from "@/lib/auth";
 import { deletePost } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
@@ -9,8 +10,11 @@ export async function DELETE(
 ) {
   try {
     const { id } = await context.params;
-    const clientId = request.headers.get("x-bipost-client") || undefined;
-    const deleted = await deletePost(id, clientId);
+    const session = await getServerSession();
+    const actorId =
+      session?.uid || request.headers.get("x-bipost-client") || undefined;
+
+    const deleted = await deletePost(id, actorId, Boolean(session?.isAdmin));
     if (!deleted) {
       return NextResponse.json({ error: "İlan bulunamadı." }, { status: 404 });
     }

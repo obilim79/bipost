@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getServerSession } from "@/lib/auth";
 import { addComment } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
@@ -9,14 +10,18 @@ export async function POST(
 ) {
   try {
     const { id } = await context.params;
+    const session = await getServerSession();
     const body = await request.json();
-    const clientId = request.headers.get("x-bipost-client") || undefined;
+    const actorId =
+      session?.uid || request.headers.get("x-bipost-client") || undefined;
 
     const result = await addComment(
       id,
-      typeof body.author === "string" ? body.author : undefined,
+      session?.handle ||
+        (typeof body.author === "string" ? body.author : undefined),
       typeof body.text === "string" ? body.text : "",
-      clientId
+      actorId,
+      Boolean(session?.isAdmin)
     );
     return NextResponse.json(result, { status: 201 });
   } catch (error) {

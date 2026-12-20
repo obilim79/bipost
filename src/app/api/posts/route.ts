@@ -1,12 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getServerSession } from "@/lib/auth";
 import { createPost, getBoardSnapshot } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
+    const session = await getServerSession();
     const { searchParams } = request.nextUrl;
-    const clientId =
+    const actorId =
+      session?.uid ||
       request.headers.get("x-bipost-client") ||
       searchParams.get("clientId") ||
       undefined;
@@ -17,7 +20,8 @@ export async function GET(request: NextRequest) {
     const sort = sortParam === "popular" ? "popular" : "newest";
 
     const data = await getBoardSnapshot({
-      clientId,
+      actorId,
+      isAdmin: Boolean(session?.isAdmin),
       query,
       tag,
       category,
@@ -37,14 +41,16 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const session = await getServerSession();
     const body = await request.json();
-    const clientId =
+    const actorId =
+      session?.uid ||
       request.headers.get("x-bipost-client") ||
       (typeof body.clientId === "string" ? body.clientId : undefined);
 
     const post = await createPost({
-      author: body.author,
-      contact: body.contact,
+      author: session?.handle || body.author,
+      contact: body.contact || session?.contact,
       category: body.category,
       price: body.price,
       location: body.location,
@@ -53,7 +59,8 @@ export async function POST(request: NextRequest) {
       file: body.file ?? null,
       link: body.link,
       color: body.color,
-      clientId,
+      actorId,
+      isAdmin: Boolean(session?.isAdmin),
     });
 
     return NextResponse.json({ post }, { status: 201 });

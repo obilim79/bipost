@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { PaperPlaneRight, X } from "@phosphor-icons/react";
+import { PaperPlaneRight, Trash, X } from "@phosphor-icons/react";
 import type { ChatMessage } from "@/lib/types";
 
 interface ChatPanelProps {
@@ -9,6 +9,7 @@ interface ChatPanelProps {
   onlineCount: number;
   variant: "desktop" | "mobile";
   onSend: (text: string) => Promise<boolean>;
+  onDeleteMessage?: (messageId: string) => Promise<void>;
   onClose?: () => void;
 }
 
@@ -17,6 +18,7 @@ export function ChatPanel({
   onlineCount,
   variant,
   onSend,
+  onDeleteMessage,
   onClose,
 }: ChatPanelProps) {
   const [input, setInput] = useState("");
@@ -75,24 +77,42 @@ export function ChatPanel({
         id={variant === "desktop" ? "desktopChatMessages" : "mobileChatMessages"}
         className="flex-1 p-3 space-y-2.5 overflow-y-auto bg-slate-50/60"
       >
-        {messages.map((m) => (
-          <div
-            key={m.id}
-            className="bg-white p-2.5 rounded-xl border border-slate-100 shadow-sm"
-          >
-            <div className="flex items-center justify-between gap-2 mb-1">
-              <span className={`text-xs font-bold truncate ${m.color}`}>
-                {m.author}
-              </span>
-              <span className="text-[10px] text-slate-400 shrink-0">
-                {m.time}
-              </span>
+        {messages.length === 0 ? (
+          <p className="text-center text-xs text-slate-400 py-8">
+            Sohbette henüz mesaj yok.
+          </p>
+        ) : (
+          messages.map((m) => (
+            <div
+              key={m.id}
+              data-chat-id={m.id}
+              className="bg-white p-2.5 rounded-xl border border-slate-100 shadow-sm group"
+            >
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <span className={`text-xs font-bold truncate ${m.color}`}>
+                  {m.author}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="text-[10px] text-slate-400">{m.time}</span>
+                  {m.canDelete && onDeleteMessage && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteMessage(m.id)}
+                      aria-label="Sohbet mesajını sil"
+                      title="Mesajı sil"
+                      className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                    >
+                      <Trash weight="bold" className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+              <p className="text-xs text-slate-700 leading-relaxed break-words">
+                {m.text}
+              </p>
             </div>
-            <p className="text-xs text-slate-700 leading-relaxed break-words">
-              {m.text}
-            </p>
-          </div>
-        ))}
+          ))
+        )}
       </div>
 
       {/* Mesaj Formu */}

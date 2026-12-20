@@ -3,6 +3,13 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { Redis } from "@upstash/redis";
 import {
+  getAdminCredentials,
+  hashPassword,
+  normalizeUsername,
+  timingSafeStringEqual,
+  verifyPassword,
+} from "./auth";
+import {
   createSeedChat,
   createSeedDms,
   createSeedPosts,
@@ -13,6 +20,7 @@ import {
   sanitizeImageSrc,
 } from "./seed";
 import type {
+  AuthSession,
   BandColorId,
   ChatMessage,
   DirectMessage,
@@ -21,12 +29,14 @@ import type {
   PostComment,
   PostFile,
   StoredPost,
+  StoredUser,
 } from "./types";
 
 interface DatabaseState {
   posts: StoredPost[];
   chat: ChatMessage[];
   dms: DirectMessage[];
+  users: StoredUser[];
   votes: Record<string, Record<string, -1 | 1>>;
   presence: Record<string, number>;
 }
@@ -75,12 +85,12 @@ function createInitialState(): DatabaseState {
     posts: createSeedPosts(),
     chat: createSeedChat(),
     dms: createSeedDms(),
+    users: [],
     votes: {},
     presence: {},
   };
 }
 
-// Keep an in-memory copy across warm serverless invocations
 const globalForStore = globalThis as unknown as {
   __bipostState?: DatabaseState;
 };
@@ -95,6 +105,7 @@ async function readState(): Promise<DatabaseState> {
           posts: existing.posts,
           chat: Array.isArray(existing.chat) ? existing.chat : createSeedChat(),
           dms: Array.isArray(existing.dms) ? existing.dms : [],
+          users: Array.isArray(existing.users) ? existing.users : [],
           votes: existing.votes ?? {},
           presence: existing.presence ?? {},
         };
@@ -120,13 +131,14 @@ async function readState(): Promise<DatabaseState> {
         posts: parsed.posts,
         chat: Array.isArray(parsed.chat) ? parsed.chat : createSeedChat(),
         dms: Array.isArray(parsed.dms) ? parsed.dms : [],
+        users: Array.isArray(parsed.users) ? parsed.users : [],
         votes: parsed.votes ?? {},
         presence: parsed.presence ?? {},
       };
       return globalForStore.__bipostState;
     }
   } catch {
-    // First boot: initialize seed state
+    // First boot
   }
 
   const seeded = createInitialState();
@@ -157,7 +169,97 @@ async function persistState(state: DatabaseState): Promise<void> {
   }
 }
 
-function touchPresence(state: DatabaseState, clientId?: string): number {
+/* ==================== AUTH & USERS ==================== */
+
+export async function authenticateUser(input: {
+  username: string;
+  password: string;
+}): Promise<AuthSession> {
+  const username = normalizeUsername(input.username);
+  const password = input.password ?? "";
+  if (!username || !password) {
+    throw new Error("Kullanıcı adı ve şifre zorunludur.");
+  }
+
+  // Built-in Admin check
+  const admin = getAdminCredentials();
+  if (username === admin.username) {
+    if (!timingSafeStringEqual(password, admin.password)) {
+      throw new Error("Kullanıcı adı veya şifre hatalı.");
+    }
+    return {
+      uid: `admin:${admin.username}`,
+      username: admin.username,
+      handle: `@${admin.username}`,
+      contact: "Yönetici (Admin)",
+      isAdmin: true,
+    };
+  }
+
+  const state = await readState();
+  const user = state.users.find((u) => u.username === username);
+  if (!user || !verifyPassword(password, user.passwordHash)) {
+    throw new Error("Kullanıcı adı veya şifre hatalı.");
+  }
+
+  return {
+    uid: user.uid,
+    username: user.username,
+    handle: user.handle,
+    contact: user.contact,
+    isAdmin: Boolean(user.isAdmin),
+  };
+}
+
+export async function registerUser(input: {
+  username: string;
+  password: string;
+  contact?: string;
+}): Promise<AuthSession> {
+  const username = normalizeUsername(input.username);
+  const password = input.password ?? "";
+  if (username.length < 3) {
+    throw new Error("Kullanıcı adı en az 3 karakter olmalıdır.");
+  }
+  if (password.length < 4) {
+    throw new Error("Şifre en az 4 karakter olmalıdır.");
+  }
+
+  const admin = getAdminCredentials();
+  if (username === admin.username) {
+    throw new Error("Bu kullanıcı adı sistem tarafından ayrılmıştır.");
+  }
+
+  const state = await readState();
+  if (state.users.some((u) => u.username === username)) {
+    throw new Error("Bu kullanıcı adı zaten alınmış.");
+  }
+
+  const newUser: StoredUser = {
+    uid: `u-${crypto.randomUUID().slice(0, 10)}`,
+    username,
+    handle: `@${username}`,
+    contact: (input.contact ?? "").trim().slice(0, 120),
+    passwordHash: hashPassword(password),
+    isAdmin: false,
+    createdAt: Date.now(),
+  };
+
+  state.users.push(newUser);
+  await persistState(state);
+
+  return {
+    uid: newUser.uid,
+    username: newUser.username,
+    handle: newUser.handle,
+    contact: newUser.contact,
+    isAdmin: false,
+  };
+}
+
+/* ==================== PRESENCE & BOARD ==================== */
+
+function touchPresence(state: DatabaseState, actorId?: string): number {
   const now = Date.now();
   const cutoff = now - 90_000;
   for (const key of Object.keys(state.presence)) {
@@ -165,8 +267,8 @@ function touchPresence(state: DatabaseState, clientId?: string): number {
       delete state.presence[key];
     }
   }
-  if (clientId) {
-    state.presence[clientId] = now;
+  if (actorId) {
+    state.presence[actorId] = now;
   }
   return Math.max(1, Object.keys(state.presence).length);
 }
@@ -174,12 +276,14 @@ function touchPresence(state: DatabaseState, clientId?: string): number {
 function toClientPost(
   stored: StoredPost,
   votesMap: Record<string, Record<string, -1 | 1>>,
-  clientId?: string
+  actorId?: string,
+  isAdmin = false
 ): Post {
   const userVote =
-    clientId && votesMap[stored.id]?.[clientId]
-      ? votesMap[stored.id][clientId]
+    actorId && votesMap[stored.id]?.[actorId]
+      ? votesMap[stored.id][actorId]
       : 0;
+
   return {
     id: stored.id,
     author: stored.author,
@@ -194,9 +298,17 @@ function toClientPost(
     color: stored.color,
     votes: stored.votes,
     userVote,
-    canDelete: Boolean(clientId && stored.ownerClientId === clientId),
+    canDelete: Boolean(
+      isAdmin || (actorId && stored.ownerClientId === actorId)
+    ),
     timestamp: stored.timestamp,
-    comments: stored.comments,
+    comments: stored.comments.map((c) => ({
+      id: c.id,
+      author: c.author,
+      text: c.text,
+      timestamp: c.timestamp,
+      canDelete: Boolean(isAdmin || (actorId && c.ownerId === actorId)),
+    })),
   };
 }
 
@@ -214,16 +326,16 @@ export function computeHashtags(posts: StoredPost[]): HashtagCount[] {
 }
 
 export async function getBoardSnapshot(params: {
-  clientId?: string;
+  actorId?: string;
+  isAdmin?: boolean;
   query?: string;
   tag?: string;
   category?: string;
   sort?: "newest" | "popular";
 }) {
   const state = await readState();
-  const onlineCount = touchPresence(state, params.clientId);
-  if (params.clientId) {
-    // Persist presence silently without blocking unnecessarily
+  const onlineCount = touchPresence(state, params.actorId);
+  if (params.actorId) {
     void persistState(state);
   }
 
@@ -234,8 +346,7 @@ export async function getBoardSnapshot(params: {
   const category = (params.category ?? "").trim();
 
   let filtered = state.posts.filter((p) => {
-    const matchTag =
-      !tag || p.text.toLocaleLowerCase("tr-TR").includes(tag);
+    const matchTag = !tag || p.text.toLocaleLowerCase("tr-TR").includes(tag);
     const matchCategory = !category || p.category === category;
     const matchQuery =
       !q ||
@@ -248,13 +359,17 @@ export async function getBoardSnapshot(params: {
   });
 
   if (params.sort === "popular") {
-    filtered = [...filtered].sort((a, b) => b.votes - a.votes || b.timestamp - a.timestamp);
+    filtered = [...filtered].sort(
+      (a, b) => b.votes - a.votes || b.timestamp - a.timestamp
+    );
   } else {
     filtered = [...filtered].sort((a, b) => b.timestamp - a.timestamp);
   }
 
   return {
-    posts: filtered.map((p) => toClientPost(p, state.votes, params.clientId)),
+    posts: filtered.map((p) =>
+      toClientPost(p, state.votes, params.actorId, Boolean(params.isAdmin))
+    ),
     totalPosts: state.posts.length,
     hashtags,
     onlineCount,
@@ -273,7 +388,8 @@ export async function createPost(input: {
   file?: PostFile | null;
   link?: string;
   color?: string;
-  clientId?: string;
+  actorId?: string;
+  isAdmin?: boolean;
 }): Promise<Post> {
   const cleanText = input.text.trim();
   if (!cleanText) {
@@ -324,32 +440,36 @@ export async function createPost(input: {
     votes: 1,
     timestamp: Date.now(),
     comments: [],
-    ownerClientId: input.clientId,
+    ownerClientId: input.actorId,
   };
 
   state.posts.unshift(newPost);
-  // Keep latest 150 posts to stay lean in Redis/JSON
   if (state.posts.length > 150) {
     state.posts = state.posts.slice(0, 150);
   }
 
-  if (input.clientId) {
-    state.votes[id] = { [input.clientId]: 1 };
+  if (input.actorId) {
+    state.votes[id] = { [input.actorId]: 1 };
   }
 
   await persistState(state);
-  return toClientPost(newPost, state.votes, input.clientId);
+  return toClientPost(
+    newPost,
+    state.votes,
+    input.actorId,
+    Boolean(input.isAdmin)
+  );
 }
 
 export async function deletePost(
   postId: string,
-  clientId?: string
+  actorId?: string,
+  isAdmin = false
 ): Promise<boolean> {
-  if (!clientId) return false;
   const state = await readState();
   const idx = state.posts.findIndex((p) => p.id === postId);
   if (idx === -1) return false;
-  if (state.posts[idx].ownerClientId !== clientId) {
+  if (!isAdmin && (!actorId || state.posts[idx].ownerClientId !== actorId)) {
     throw new Error("Yalnızca kendi eklediğiniz ilanları silebilirsiniz.");
   }
   state.posts.splice(idx, 1);
@@ -360,8 +480,9 @@ export async function deletePost(
 
 export async function votePost(
   postId: string,
-  clientId: string,
-  delta: -1 | 1
+  actorId: string,
+  delta: -1 | 1,
+  isAdmin = false
 ): Promise<Post> {
   const state = await readState();
   const post = state.posts.find((p) => p.id === postId);
@@ -373,24 +494,25 @@ export async function votePost(
     state.votes[postId] = {};
   }
 
-  const prev = state.votes[postId][clientId] ?? 0;
+  const prev = state.votes[postId][actorId] ?? 0;
   if (prev === delta) {
     post.votes -= delta;
-    delete state.votes[postId][clientId];
+    delete state.votes[postId][actorId];
   } else {
     post.votes += delta - prev;
-    state.votes[postId][clientId] = delta;
+    state.votes[postId][actorId] = delta;
   }
 
   await persistState(state);
-  return toClientPost(post, state.votes, clientId);
+  return toClientPost(post, state.votes, actorId, isAdmin);
 }
 
 export async function addComment(
   postId: string,
   author: string | undefined,
   text: string,
-  clientId?: string
+  actorId?: string,
+  isAdmin = false
 ): Promise<{ post: Post; comment: PostComment }> {
   const cleanText = text.trim();
   if (!cleanText) {
@@ -411,24 +533,55 @@ export async function addComment(
     author: normalizeHandle(author, "@misafir"),
     text: cleanText,
     timestamp: Date.now(),
+    ownerId: actorId,
   };
 
   post.comments.push(comment);
   await persistState(state);
   return {
-    post: toClientPost(post, state.votes, clientId),
-    comment,
+    post: toClientPost(post, state.votes, actorId, isAdmin),
+    comment: { ...comment, canDelete: true },
   };
 }
 
-export async function getChatSnapshot(clientId?: string) {
+export async function deleteComment(
+  postId: string,
+  commentId: string,
+  actorId?: string,
+  isAdmin = false
+): Promise<Post> {
   const state = await readState();
-  const onlineCount = touchPresence(state, clientId);
-  if (clientId) {
+  const post = state.posts.find((p) => p.id === postId);
+  if (!post) {
+    throw new Error("İlan bulunamadı.");
+  }
+  const idx = post.comments.findIndex((c) => c.id === commentId);
+  if (idx === -1) {
+    throw new Error("Yorum bulunamadı.");
+  }
+  const target = post.comments[idx];
+  if (!isAdmin && (!actorId || target.ownerId !== actorId)) {
+    throw new Error("Bu yorumu silme yetkiniz yok.");
+  }
+
+  post.comments.splice(idx, 1);
+  await persistState(state);
+  return toClientPost(post, state.votes, actorId, isAdmin);
+}
+
+/* ==================== LIVE CHAT ==================== */
+
+export async function getChatSnapshot(actorId?: string, isAdmin = false) {
+  const state = await readState();
+  const onlineCount = touchPresence(state, actorId);
+  if (actorId) {
     void persistState(state);
   }
   return {
-    messages: state.chat,
+    messages: state.chat.map((m) => ({
+      ...m,
+      canDelete: Boolean(isAdmin || (actorId && m.ownerId === actorId)),
+    })),
     onlineCount,
   };
 }
@@ -436,7 +589,8 @@ export async function getChatSnapshot(clientId?: string) {
 export async function addChatMessage(input: {
   author?: string;
   text: string;
-  clientId?: string;
+  actorId?: string;
+  isAdmin?: boolean;
 }): Promise<ChatMessage> {
   const cleanText = input.text.trim();
   if (!cleanText) {
@@ -460,23 +614,52 @@ export async function addChatMessage(input: {
     text: cleanText,
     time: formatClockTR(now),
     timestamp: now,
-    color: CHAT_COLORS[Math.abs(hash) % CHAT_COLORS.length],
+    color: input.isAdmin
+      ? "text-amber-600"
+      : CHAT_COLORS[Math.abs(hash) % CHAT_COLORS.length],
+    ownerId: input.actorId,
   };
 
   state.chat.push(message);
   if (state.chat.length > 100) {
     state.chat = state.chat.slice(-100);
   }
-  touchPresence(state, input.clientId);
+  touchPresence(state, input.actorId);
   await persistState(state);
-  return message;
+  return { ...message, canDelete: true };
 }
+
+export async function deleteChatMessage(
+  messageId: string,
+  actorId?: string,
+  isAdmin = false
+): Promise<boolean> {
+  const state = await readState();
+  const idx = state.chat.findIndex((m) => m.id === messageId);
+  if (idx === -1) return false;
+  if (!isAdmin && (!actorId || state.chat[idx].ownerId !== actorId)) {
+    throw new Error("Bu sohbet mesajını silme yetkiniz yok.");
+  }
+  state.chat.splice(idx, 1);
+  await persistState(state);
+  return true;
+}
+
+/* ==================== DIRECT MESSAGES ==================== */
 
 export async function getDirectMessages(params: {
   handle?: string;
-  clientId?: string;
+  actorId?: string;
+  isAdmin?: boolean;
 }): Promise<DirectMessage[]> {
   const state = await readState();
+
+  if (params.isAdmin) {
+    return [...state.dms]
+      .sort((a, b) => b.timestamp - a.timestamp)
+      .map((dm) => ({ ...dm, canDelete: true }));
+  }
+
   const normalized = params.handle
     ? normalizeHandle(params.handle, "").toLocaleLowerCase("tr-TR")
     : "";
@@ -484,14 +667,20 @@ export async function getDirectMessages(params: {
   return state.dms
     .filter((dm) => {
       const byClient =
-        Boolean(params.clientId) && dm.senderClientId === params.clientId;
+        Boolean(params.actorId) && dm.senderClientId === params.actorId;
       const byHandle =
         Boolean(normalized) &&
         (dm.from.toLocaleLowerCase("tr-TR") === normalized ||
           dm.to.toLocaleLowerCase("tr-TR") === normalized);
       return byClient || byHandle;
     })
-    .sort((a, b) => b.timestamp - a.timestamp);
+    .sort((a, b) => b.timestamp - a.timestamp)
+    .map((dm) => ({
+      ...dm,
+      canDelete: Boolean(
+        params.actorId && dm.senderClientId === params.actorId
+      ),
+    }));
 }
 
 export async function sendDirectMessage(input: {
@@ -500,8 +689,9 @@ export async function sendDirectMessage(input: {
   text: string;
   postId?: string;
   postSnippet?: string;
-  clientId: string;
+  actorId: string;
   alsoPostToChat?: boolean;
+  isAdmin?: boolean;
 }): Promise<DirectMessage> {
   const cleanText = input.text.trim();
   if (!cleanText) {
@@ -525,7 +715,7 @@ export async function sendDirectMessage(input: {
     text: cleanText,
     time: formatClockTR(now),
     timestamp: now,
-    senderClientId: input.clientId,
+    senderClientId: input.actorId,
   };
 
   state.dms.unshift(dm);
@@ -540,7 +730,8 @@ export async function sendDirectMessage(input: {
       text: cleanText,
       time: formatClockTR(now),
       timestamp: now,
-      color: "text-indigo-600",
+      color: input.isAdmin ? "text-amber-600" : "text-indigo-600",
+      ownerId: input.actorId,
     });
     if (state.chat.length > 100) {
       state.chat = state.chat.slice(-100);
@@ -548,5 +739,21 @@ export async function sendDirectMessage(input: {
   }
 
   await persistState(state);
-  return dm;
+  return { ...dm, canDelete: true };
+}
+
+export async function deleteDirectMessage(
+  dmId: string,
+  actorId?: string,
+  isAdmin = false
+): Promise<boolean> {
+  const state = await readState();
+  const idx = state.dms.findIndex((m) => m.id === dmId);
+  if (idx === -1) return false;
+  if (!isAdmin && (!actorId || state.dms[idx].senderClientId !== actorId)) {
+    throw new Error("Bu özel mesajı silme yetkiniz yok.");
+  }
+  state.dms.splice(idx, 1);
+  await persistState(state);
+  return true;
 }

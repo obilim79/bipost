@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getServerSession } from "@/lib/auth";
 import { votePost } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
@@ -9,17 +10,19 @@ export async function POST(
 ) {
   try {
     const { id } = await context.params;
+    const session = await getServerSession();
     const body = await request.json();
     const delta = body.delta === -1 ? -1 : body.delta === 1 ? 1 : null;
     if (!delta) {
       return NextResponse.json({ error: "Geçersiz oy değeri." }, { status: 400 });
     }
 
-    const clientId =
+    const actorId =
+      session?.uid ||
       request.headers.get("x-bipost-client") ||
       (typeof body.clientId === "string" ? body.clientId : "anon");
 
-    const post = await votePost(id, clientId, delta);
+    const post = await votePost(id, actorId, delta, Boolean(session?.isAdmin));
     return NextResponse.json({ post });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Oy verilemedi.";
