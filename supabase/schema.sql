@@ -1,4 +1,4 @@
--- bipost Supabase Veritabanı Şeması
+-- bipostit Supabase Veritabanı Şeması
 -- Not: Vercel'de Supabase bağlandığında POSTGRES_URL üzerinden tablo otomatik oluşturulur.
 -- Yalnızca Supabase REST API anahtarları (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY) kullanacaksanız
 -- bu SQL'i Supabase Dashboard > SQL Editor bölümünde bir kez çalıştırmanız yeterlidir.

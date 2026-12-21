@@ -8,7 +8,7 @@ export async function GET() {
   return NextResponse.json(
     {
       ok: health.connected,
-      service: "bipost",
+      service: "bipostit",
       storage: health.storage,
       connected: health.connected,
       ...(health.error ? { error: health.error } : {}),

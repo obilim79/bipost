@@ -656,7 +656,7 @@ export function BipostApp({
             </div>
             <div className="min-w-0">
               <h1 className="text-lg font-extrabold tracking-tight text-slate-900 leading-none">
-                bi<span className="text-indigo-600">post</span>
+                bi<span className="text-indigo-600">postit</span>
               </h1>
               <p className="hidden xs:block sm:block text-[10px] font-medium text-slate-500 tracking-wide mt-0.5 truncate">
                 Bi post bırak, haberleşelim.

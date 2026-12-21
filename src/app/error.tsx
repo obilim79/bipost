@@ -10,7 +10,7 @@ export default function ErrorPage({
   reset: () => void;
 }) {
   useEffect(() => {
-    console.error("[bipost ErrorPage]", error);
+    console.error("[bipostit ErrorPage]", error);
   }, [error]);
 
   return (

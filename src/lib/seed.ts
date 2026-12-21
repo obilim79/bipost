@@ -91,7 +91,7 @@ export function createSeedPosts(): StoredPost[] {
       category: "Reklam / Hizmet",
       price: "%20 İndirim",
       location: "Osmangazi, Bursa",
-      text: "Yeni açılan 3. nesil kahve dükkanımızda tüm kahveler %20 indirimli! Kod: BIPOST20 #indirim #reklam #kahve #bursa",
+      text: "Yeni açılan 3. nesil kahve dükkanımızda tüm kahveler %20 indirimli! Kod: BIPOSTIT20 #indirim #reklam #kahve #bursa",
       image: "",
       file: null,
       link: "https://example.com/kahve",

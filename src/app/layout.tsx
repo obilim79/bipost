@@ -3,11 +3,11 @@ import "@fontsource-variable/inter";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "bipost - Bi post bırak, haberleşelim.",
+  title: "bipostit - Bi post bırak, haberleşelim.",
   description:
     "140 karakterlik renkli ilan ve duyuru panosu. #etiket ile gündemi takip et, oyla, yorum yap, canlı sohbete katıl ve ilan sahiplerine anında mesaj at.",
   openGraph: {
-    title: "bipost - Bi post bırak, haberleşelim.",
+    title: "bipostit - Bi post bırak, haberleşelim.",
     description:
       "140 karakterlik renkli ilan ve duyuru panosu, canlı sohbet ve anlık özel mesajlaşma.",
     type: "website",

@@ -1,11 +1,11 @@
-# bipost — Bi post bırak, haberleşelim.
+# bipostit — Bi post bırak, haberleşelim.
 
 140 karakterlik renkli ilan ve duyuru panosu, Ekşi Sözlük tarzı `#etiket` gündemi, Reddit tarzı oylama/yorumlar, D3.js etiket yoğunluğu grafiği, kullanıcı girişi, Admin moderasyonu, canlı pano sohbeti ve özel mesajlaşma (DM) özelliklerine sahip **Next.js (App Router)** uygulaması.
 
-## Vercel + Supabase Kurulumu (Önerilen — Kalıcı Online Veritabanı)
+## Vercel + Ortak Veritabanı Kurulumu (Upstash Redis / Supabase)
 
-1. Vercel panelinizde **`bipost`** projesini açın ve üstten **Storage** sekmesine gidin.
-2. **Create Database → Supabase** seçip ücretsiz (Free) planla oluşturun ve **`bipost`** projesine bağlayın.
+1. Vercel panelinizde **`bipostit`** projesini açın ve üstten **Storage** sekmesine gidin.
+2. **Create Database → Upstash** (veya **Supabase**) seçip ücretsiz (Free) planla oluşturun ve **`bipostit`** projesine bağlayın.
    - Vercel, `POSTGRES_URL`, `POSTGRES_URL_NON_POOLING`, `NEXT_PUBLIC_SUPABASE_URL` ve `SUPABASE_SERVICE_ROLE_KEY` değişkenlerini projenize otomatik ekler.
    - `public.bipost_kv` tablosu ilk açılışta otomatik olarak oluşturulur (manuel SQL çalıştırmanız gerekmez).
 3. **Deployments** sekmesinden son dağıtıma **Redeploy** tıklayın.
