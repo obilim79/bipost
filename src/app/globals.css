@@ -1,6 +1,8 @@
 @import "tailwindcss";
 @import "leaflet/dist/leaflet.css";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme inline {
   --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
@@ -9,6 +11,7 @@ body {
   background-color: #f3f4f6;
   color: #1e293b;
   font-family: "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 /* Özel Kaydırma Çubuğu */
@@ -39,7 +42,7 @@ body {
   box-shadow: 0 12px 26px -6px rgba(15, 23, 42, 0.1), 0 6px 12px -6px rgba(15, 23, 42, 0.06);
 }
 
-/* Harita Sabit Boyutlu Kare İlan Pin Stili (Zoom ile büyümez/küçülmez) */
+/* Harita Sabit Boyutlu Kompakt Kare İlan Pin Stili (Zoom ile büyümez/küçülmez) */
 .bipost-map-marker-wrap {
   background: transparent !important;
   border: none !important;
@@ -47,41 +50,41 @@ body {
 
 .bipost-pin-stack-shell {
   position: relative;
-  width: 112px;
-  height: 112px;
+  width: 74px;
+  height: 74px;
 }
 
 .bipost-pin-stack-back-1 {
   position: absolute;
   inset: 0;
-  border-radius: 14px;
+  border-radius: 10px;
   background: #ffffff;
-  border-width: 2px;
+  border-width: 1.5px;
   border-style: solid;
-  transform: translate(5px, -5px) rotate(3deg);
-  opacity: 0.9;
-  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.16);
+  transform: translate(3px, -3px) rotate(2.5deg);
+  opacity: 0.92;
+  box-shadow: 0 3px 8px rgba(15, 23, 42, 0.16);
 }
 
 .bipost-pin-stack-back-2 {
   position: absolute;
   inset: 0;
-  border-radius: 14px;
+  border-radius: 10px;
   background: #f8fafc;
-  border-width: 2px;
+  border-width: 1.5px;
   border-style: solid;
-  transform: translate(-4px, -3px) rotate(-3deg);
-  opacity: 0.8;
+  transform: translate(-3px, -2px) rotate(-2.5deg);
+  opacity: 0.82;
 }
 
 .bipost-square-pin {
-  width: 112px;
-  height: 112px;
-  border-radius: 14px;
-  border-width: 2.5px;
+  width: 74px;
+  height: 74px;
+  border-radius: 10px;
+  border-width: 2px;
   border-style: solid;
   background: #ffffff;
-  box-shadow: 0 10px 22px -5px rgba(15, 23, 42, 0.28), 0 4px 8px -4px rgba(15, 23, 42, 0.12);
+  box-shadow: 0 6px 14px -4px rgba(15, 23, 42, 0.28), 0 2px 6px -2px rgba(15, 23, 42, 0.12);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -93,46 +96,46 @@ body {
 }
 
 .bipost-square-pin:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 14px 26px -6px rgba(15, 23, 42, 0.36);
+  transform: translateY(-2px) scale(1.04);
+  box-shadow: 0 10px 20px -5px rgba(15, 23, 42, 0.36);
 }
 
 .bipost-pin-count-badge {
   position: absolute;
-  top: -10px;
-  right: -10px;
+  top: -8px;
+  right: -8px;
   z-index: 5;
-  min-width: 28px;
-  height: 24px;
-  padding: 0 7px;
+  min-width: 22px;
+  height: 19px;
+  padding: 0 5px;
   border-radius: 999px;
   color: #ffffff;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 800;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 2.5px solid #ffffff;
-  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.32);
+  border: 2px solid #ffffff;
+  box-shadow: 0 3px 8px rgba(15, 23, 42, 0.32);
   pointer-events: none;
 }
 
 .bipost-pin-pointer {
-  width: 12px;
-  height: 12px;
+  width: 8px;
+  height: 8px;
   background: #ffffff;
-  border-right-width: 2.5px;
-  border-bottom-width: 2.5px;
+  border-right-width: 2px;
+  border-bottom-width: 2px;
   border-right-style: solid;
   border-bottom-style: solid;
   transform: rotate(45deg);
-  margin-top: -7px;
+  margin-top: -5px;
   position: relative;
   z-index: 3;
 }
 
 .bipost-pin-drop {
-  margin-top: 2px;
+  margin-top: 1px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -142,4 +145,293 @@ body {
 .leaflet-container {
   font-family: "Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif;
   z-index: 1;
+}
+
+/* ==================== GECE GÖRÜNÜMÜ (DARK MOD) ==================== */
+html.dark {
+  color-scheme: dark;
+}
+
+html.dark body {
+  background-color: #0b1120 !important;
+  color: #e2e8f0 !important;
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: #334155;
+}
+
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}
+
+/* Ana yüzeyler */
+html.dark .bg-white,
+html.dark .bg-white\/95,
+html.dark .bg-white\/90 {
+  background-color: #111827 !important;
+}
+
+html.dark .bg-white\/85,
+html.dark .bg-white\/80,
+html.dark .bg-white\/75,
+html.dark .bg-white\/70 {
+  background-color: rgba(15, 23, 42, 0.85) !important;
+}
+
+html.dark .bg-slate-50,
+html.dark .bg-slate-50\/70,
+html.dark .bg-slate-50\/60,
+html.dark .bg-slate-50\/50 {
+  background-color: #0f172a !important;
+}
+
+html.dark .bg-slate-100,
+html.dark .bg-slate-200\/70,
+html.dark .bg-slate-200\/80 {
+  background-color: #1e293b !important;
+}
+
+html.dark .hover\:bg-slate-100:hover,
+html.dark .hover\:bg-slate-200:hover,
+html.dark .hover\:bg-slate-200\/70:hover,
+html.dark .hover\:bg-slate-200\/80:hover,
+html.dark .hover\:bg-white:hover,
+html.dark .hover\:bg-white\/60:hover {
+  background-color: #273549 !important;
+}
+
+html.dark .focus\:bg-white:focus {
+  background-color: #0f172a !important;
+}
+
+/* Kenarlıklar */
+html.dark .border-slate-100,
+html.dark .border-slate-200,
+html.dark .border-slate-200\/80,
+html.dark .border-slate-300,
+html.dark .border-black\/10,
+html.dark .border-white\/60,
+html.dark .border-white\/80,
+html.dark .border-white\/90 {
+  border-color: #283548 !important;
+}
+
+html.dark .ring-white {
+  --tw-ring-color: #111827 !important;
+}
+
+html.dark .ring-slate-200\/80 {
+  --tw-ring-color: #334155 !important;
+}
+
+/* Metin renkleri */
+html.dark .text-slate-900,
+html.dark .text-slate-800 {
+  color: #f1f5f9 !important;
+}
+
+html.dark .text-slate-700,
+html.dark .text-slate-600 {
+  color: #cbd5e1 !important;
+}
+
+html.dark .text-slate-500,
+html.dark .text-slate-400 {
+  color: #94a3b8 !important;
+}
+
+html.dark .hover\:text-slate-900:hover,
+html.dark .hover\:text-slate-950:hover {
+  color: #ffffff !important;
+}
+
+/* Koyu butonlar karanlık zeminde net ayrılsın */
+html.dark button.bg-slate-900,
+html.dark .bg-slate-900:not([class*="bg-slate-900/"]) {
+  background-color: #4f46e5 !important;
+  color: #ffffff !important;
+}
+
+html.dark button.bg-slate-900:hover {
+  background-color: #6366f1 !important;
+}
+
+/* Form alanları */
+html.dark input,
+html.dark textarea,
+html.dark select {
+  color: #f1f5f9;
+}
+
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: #64748b;
+}
+
+/* Post-it renkli ilan kartları (Gece görünümünde renkli kimliğini korur) */
+html.dark .tape-card.bg-indigo-100 {
+  background-color: #1a1f3c !important;
+  border-color: #4338ca !important;
+}
+html.dark .tape-card .bg-indigo-200\/70 {
+  background-color: rgba(67, 56, 202, 0.25) !important;
+  border-color: #3730a3 !important;
+}
+
+html.dark .tape-card.bg-rose-100 {
+  background-color: #2c1724 !important;
+  border-color: #be123c !important;
+}
+html.dark .tape-card .bg-rose-200\/70 {
+  background-color: rgba(190, 18, 60, 0.25) !important;
+  border-color: #9f1239 !important;
+}
+
+html.dark .tape-card.bg-emerald-100 {
+  background-color: #102925 !important;
+  border-color: #047857 !important;
+}
+html.dark .tape-card .bg-emerald-200\/70 {
+  background-color: rgba(4, 120, 87, 0.25) !important;
+  border-color: #065f46 !important;
+}
+
+html.dark .tape-card.bg-amber-100 {
+  background-color: #2b2113 !important;
+  border-color: #b45309 !important;
+}
+html.dark .tape-card .bg-amber-200\/70 {
+  background-color: rgba(180, 83, 9, 0.25) !important;
+  border-color: #92400e !important;
+}
+
+html.dark .tape-card.bg-sky-100 {
+  background-color: #122538 !important;
+  border-color: #0369a1 !important;
+}
+html.dark .tape-card .bg-sky-200\/70 {
+  background-color: rgba(3, 105, 161, 0.25) !important;
+  border-color: #075985 !important;
+}
+
+html.dark .tape-card.bg-violet-100 {
+  background-color: #211938 !important;
+  border-color: #6d28d9 !important;
+}
+html.dark .tape-card .bg-violet-200\/70 {
+  background-color: rgba(109, 40, 217, 0.25) !important;
+  border-color: #5b21b6 !important;
+}
+
+/* Pastel vurgu rozetleri ve paneller */
+html.dark .bg-indigo-50,
+html.dark .bg-indigo-50\/70,
+html.dark .bg-indigo-100 {
+  background-color: rgba(99, 102, 241, 0.18) !important;
+}
+html.dark .border-indigo-200,
+html.dark .border-indigo-200\/80 {
+  border-color: rgba(99, 102, 241, 0.4) !important;
+}
+html.dark .text-indigo-600,
+html.dark .text-indigo-700,
+html.dark .text-indigo-800,
+html.dark .text-indigo-900\/80 {
+  color: #a5b4fc !important;
+}
+
+html.dark .bg-emerald-50,
+html.dark .bg-emerald-50\/70,
+html.dark .bg-emerald-100 {
+  background-color: rgba(16, 185, 129, 0.16) !important;
+}
+html.dark .border-emerald-200,
+html.dark .border-emerald-200\/80,
+html.dark .border-emerald-300 {
+  border-color: rgba(16, 185, 129, 0.38) !important;
+}
+html.dark .text-emerald-700,
+html.dark .text-emerald-800,
+html.dark .text-emerald-900\/80 {
+  color: #6ee7b7 !important;
+}
+
+html.dark .bg-amber-50,
+html.dark .bg-amber-100 {
+  background-color: rgba(245, 158, 11, 0.16) !important;
+}
+html.dark .border-amber-200,
+html.dark .border-amber-200\/80,
+html.dark .border-amber-300,
+html.dark .border-amber-300\/70 {
+  border-color: rgba(245, 158, 11, 0.4) !important;
+}
+html.dark .text-amber-800,
+html.dark .text-amber-900,
+html.dark .text-amber-800\/80 {
+  color: #fcd34d !important;
+}
+
+html.dark .bg-rose-50,
+html.dark .bg-rose-50\/70,
+html.dark .bg-rose-100 {
+  background-color: rgba(244, 63, 94, 0.16) !important;
+}
+html.dark .border-rose-200,
+html.dark .border-rose-200\/80 {
+  border-color: rgba(244, 63, 94, 0.4) !important;
+}
+html.dark .text-rose-600,
+html.dark .text-rose-700,
+html.dark .text-rose-800,
+html.dark .text-rose-900\/80 {
+  color: #fda4af !important;
+}
+
+/* D3 Etiket Yoğunluk Grafiği (Gece Modu) */
+html.dark #d3HashtagChart .track {
+  fill: #1e293b !important;
+}
+html.dark #d3HashtagChart .label {
+  fill: #cbd5e1 !important;
+}
+html.dark #d3HashtagChart .val {
+  fill: #94a3b8 !important;
+}
+
+/* Harita ve Pinler (Gece Modu) */
+html.dark .leaflet-container {
+  background: #0f172a !important;
+}
+html.dark .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(94%) contrast(90%);
+}
+html.dark .bipost-square-pin,
+html.dark .bipost-pin-pointer,
+html.dark .bipost-pin-stack-back-1 {
+  background: #1e293b !important;
+}
+html.dark .bipost-pin-stack-back-2 {
+  background: #0f172a !important;
+}
+html.dark .bipost-pin-count-badge {
+  border-color: #0f172a !important;
+}
+html.dark .bipost-pin-author,
+html.dark .bipost-pin-snippet {
+  color: #f1f5f9 !important;
+}
+html.dark .bipost-pin-metric {
+  color: #cbd5e1 !important;
+}
+html.dark .bipost-pin-textbox {
+  background: rgba(15, 23, 42, 0.72) !important;
+}
+html.dark .bipost-pin-price {
+  color: #6ee7b7 !important;
+}
+html.dark .bipost-pin-media {
+  border-color: #334155 !important;
+  background: #0f172a !important;
 }

@@ -93,10 +93,10 @@ const PIN_PALETTES: Record<BandColorId, PinPalette> = {
 };
 
 // Exact Phosphor Heart (fill) and ChatText (bold) SVG paths so Map pins & List cards use identical icons
-const HEART_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 256 256" fill="#f43f5e" style="flex-shrink:0;"><path d="M240,102c0,70-103.79,126.66-108.21,129a8,8,0,0,1-7.58,0C119.79,228.66,16,172,16,102A62.07,62.07,0,0,1,78,40c20.65,0,38.73,8.88,50,23.89C139.27,48.88,157.35,40,178,40A62.07,62.07,0,0,1,240,102Z"/></svg>`;
-const CHAT_TEXT_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 256 256" fill="#475569" style="flex-shrink:0;"><path d="M216,44H40A20,20,0,0,0,20,64V224a15.84,15.84,0,0,0,9.25,14.5A16.05,16.05,0,0,0,36,240a15.89,15.89,0,0,0,10.25-3.78L83.59,204H216a20,20,0,0,0,20-20V64A20,20,0,0,0,216,44Zm-4,136H79.6a12,12,0,0,0-7.79,2.88L44,206.72V68H212ZM84,108a12,12,0,0,1,12-12h64a12,12,0,0,1,0,24H96A12,12,0,0,1,84,108Zm0,32a12,12,0,0,1,12-12h64a12,12,0,0,1,0,24H96A12,12,0,0,1,84,140Z"/></svg>`;
+const HEART_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 256 256" fill="#f43f5e" style="flex-shrink:0;"><path d="M240,102c0,70-103.79,126.66-108.21,129a8,8,0,0,1-7.58,0C119.79,228.66,16,172,16,102A62.07,62.07,0,0,1,78,40c20.65,0,38.73,8.88,50,23.89C139.27,48.88,157.35,40,178,40A62.07,62.07,0,0,1,240,102Z"/></svg>`;
+const CHAT_TEXT_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 256 256" fill="currentColor" style="flex-shrink:0;"><path d="M216,44H40A20,20,0,0,0,20,64V224a15.84,15.84,0,0,0,9.25,14.5A16.05,16.05,0,0,0,36,240a15.89,15.89,0,0,0,10.25-3.78L83.59,204H216a20,20,0,0,0,20-20V64A20,20,0,0,0,216,44Zm-4,136H79.6a12,12,0,0,0-7.79,2.88L44,206.72V68H212ZM84,108a12,12,0,0,1,12-12h64a12,12,0,0,1,0,24H96A12,12,0,0,1,84,108Zm0,32a12,12,0,0,1,12-12h64a12,12,0,0,1,0,24H96A12,12,0,0,1,84,140Z"/></svg>`;
 
-const CLUSTER_PIXEL_RADIUS = 84;
+const CLUSTER_PIXEL_RADIUS = 60;
 const STACK_PAGE_SIZE = 30;
 
 function escapeHtml(raw: string): string {
@@ -216,33 +216,33 @@ function buildClusterPinHtml(cluster: PostCluster, isFocused: boolean): string {
 
   const mediaHtml = lead.image
     ? `
-      <div style="position:relative;flex:1;min-height:0;margin:0 5px;border-radius:8px;overflow:hidden;border:1px solid #e2e8f0;background:#f8fafc;">
+      <div class="bipost-pin-media" style="position:relative;flex:1;min-height:0;margin:0 3.5px;border-radius:6px;overflow:hidden;border:1px solid #e2e8f0;background:#f8fafc;">
         <img src="${escapeHtml(lead.image)}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" />
         ${
           lead.price
-            ? `<span style="position:absolute;left:3px;bottom:3px;background:rgba(255,255,255,0.92);color:#047857;font-size:8px;font-weight:800;padding:1px 4px;border-radius:999px;max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(lead.price)}</span>`
+            ? `<span style="position:absolute;left:2px;bottom:2px;background:rgba(255,255,255,0.92);color:#047857;font-size:7px;font-weight:800;padding:0.5px 3px;border-radius:999px;max-width:92%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(lead.price)}</span>`
             : firstTag
-              ? `<span style="position:absolute;left:3px;bottom:3px;background:rgba(255,255,255,0.92);color:${palette.text};font-size:8px;font-weight:700;padding:1px 4px;border-radius:999px;max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(firstTag)}</span>`
+              ? `<span style="position:absolute;left:2px;bottom:2px;background:rgba(255,255,255,0.92);color:${palette.text};font-size:7px;font-weight:700;padding:0.5px 3px;border-radius:999px;max-width:92%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(firstTag)}</span>`
               : ""
         }
       </div>
     `
     : `
-      <div style="flex:1;min-height:0;margin:0 5px;padding:4px 5px;border-radius:8px;background:${palette.bg};display:flex;flex-direction:column;justify-content:center;overflow:hidden;">
+      <div class="bipost-pin-textbox" style="flex:1;min-height:0;margin:0 3.5px;padding:2.5px 4px;border-radius:6px;background:${palette.bg};display:flex;flex-direction:column;justify-content:center;overflow:hidden;">
         ${
           lead.price
-            ? `<div style="font-size:9px;font-weight:800;color:#047857;margin-bottom:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(lead.price)}</div>`
+            ? `<div class="bipost-pin-price" style="font-size:7.5px;font-weight:800;color:#047857;margin-bottom:0.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(lead.price)}</div>`
             : ""
         }
-        <div style="font-size:9px;line-height:1.25;font-weight:600;color:#0f172a;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;">${snippet}</div>
+        <div class="bipost-pin-snippet" style="font-size:7.5px;line-height:1.2;font-weight:600;color:#0f172a;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word;">${snippet}</div>
       </div>
     `;
 
   const focusShadow = isFocused
-    ? `box-shadow:0 0 0 3px ${palette.band}55, 0 12px 24px -4px rgba(15,23,42,0.4);`
+    ? `box-shadow:0 0 0 2.5px ${palette.band}66, 0 8px 18px -4px rgba(15,23,42,0.42);`
     : "";
 
-  const pinDropSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="22" viewBox="0 0 24 28"><path d="M12 0C5.37 0 0 5.37 0 12c0 8.5 12 16 12 16s12-7.5 12-16C24 5.37 18.63 0 12 0z" fill="${palette.band}"/><circle cx="12" cy="11.5" r="4.5" fill="#ffffff"/></svg>`;
+  const pinDropSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="16" viewBox="0 0 24 28"><path d="M12 0C5.37 0 0 5.37 0 12c0 8.5 12 16 12 16s12-7.5 12-16C24 5.37 18.63 0 12 0z" fill="${palette.band}"/><circle cx="12" cy="11.5" r="4.5" fill="#ffffff"/></svg>`;
 
   const stackBackHtml =
     count > 1
@@ -258,16 +258,16 @@ function buildClusterPinHtml(cluster: PostCluster, isFocused: boolean): string {
       <div class="bipost-pin-stack-shell">
         ${stackBackHtml}
         <div class="bipost-square-pin" style="border-color:${palette.band};${focusShadow}">
-          <div style="padding:4px 6px 3px;display:flex;align-items:center;gap:4px;flex-shrink:0;">
-            <span style="width:16px;height:16px;border-radius:999px;background:${palette.soft};color:${palette.text};font-size:8px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;">${initials}</span>
-            <span style="font-size:9.5px;font-weight:800;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(lead.author)}</span>
+          <div style="padding:2.5px 4px 2px;display:flex;align-items:center;gap:3px;flex-shrink:0;">
+            <span style="width:12px;height:12px;border-radius:999px;background:${palette.soft};color:${palette.text};font-size:6.5px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;">${initials}</span>
+            <span class="bipost-pin-author" style="font-size:8px;font-weight:800;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(lead.author)}</span>
           </div>
           ${mediaHtml}
-          <div style="padding:3px 6px 4px;display:flex;align-items:center;justify-content:space-between;gap:4px;flex-shrink:0;">
-            <span style="display:inline-flex;align-items:center;gap:3px;font-size:9.5px;font-weight:700;color:#334155;">
+          <div style="padding:2px 4px 2.5px;display:flex;align-items:center;justify-content:space-between;gap:3px;flex-shrink:0;">
+            <span class="bipost-pin-metric" style="display:inline-flex;align-items:center;gap:2px;font-size:8px;font-weight:700;color:#334155;">
               ${HEART_SVG}<span>${lead.votes}</span>
             </span>
-            <span style="display:inline-flex;align-items:center;gap:3px;font-size:9.5px;font-weight:700;color:#475569;">
+            <span class="bipost-pin-metric" style="display:inline-flex;align-items:center;gap:2px;font-size:8px;font-weight:700;color:#475569;">
               ${CHAT_TEXT_SVG}<span>${lead.comments.length}</span>
             </span>
           </div>
@@ -522,8 +522,8 @@ export function MapView({
       const icon = L.divIcon({
         className: "bipost-map-marker-wrap",
         html: buildClusterPinHtml(cluster, isFocused),
-        iconSize: [112, 141],
-        iconAnchor: [56, 141],
+        iconSize: [74, 96],
+        iconAnchor: [37, 96],
       });
 
       const marker = L.marker([cluster.lat, cluster.lng], {

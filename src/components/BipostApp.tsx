@@ -51,6 +51,7 @@ interface BipostAppProps {
 }
 
 const CLIENT_ID_STORAGE_KEY = "bipost_client_id_v1";
+const THEME_STORAGE_KEY = "bipost_theme_v1";
 
 function getOrCreateClientId(): string {
   if (typeof window === "undefined") return "";
@@ -95,6 +96,7 @@ export function BipostApp({
   const [user, setUser] = useState<AuthSession | null>(initialUser);
   const [storageMode, setStorageMode] = useState<string>(initialStorageMode);
   const [clientId, setClientId] = useState("");
+  const [darkMode, setDarkMode] = useState(false);
   const [posts, setPosts] = useState<Post[]>(initialPosts);
   const [hashtags, setHashtags] = useState<HashtagCount[]>(initialHashtags);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>(initialChat);
@@ -138,12 +140,38 @@ export function BipostApp({
     toastTimerRef.current = setTimeout(() => setToast(null), 2600);
   }, []);
 
-  // Load client ID & URL query params (?tag=, ?post=, ?view=map) after mount
+  const handleToggleDarkMode = useCallback(() => {
+    setDarkMode((prev) => {
+      const next = !prev;
+      if (typeof document !== "undefined") {
+        document.documentElement.classList.toggle("dark", next);
+      }
+      try {
+        window.localStorage.setItem(THEME_STORAGE_KEY, next ? "dark" : "light");
+      } catch {
+        // ignore
+      }
+      showToast(next ? "Gece görünümü açıldı." : "Gündüz görünümü açıldı.");
+      return next;
+    });
+  }, [showToast]);
+
+  // Load client ID, saved theme & URL query params (?tag=, ?post=, ?view=map) after mount
   useEffect(() => {
     let active = true;
     queueMicrotask(() => {
       if (!active) return;
       setClientId(getOrCreateClientId());
+
+      try {
+        const savedDark =
+          window.localStorage.getItem(THEME_STORAGE_KEY) === "dark" ||
+          document.documentElement.classList.contains("dark");
+        setDarkMode(savedDark);
+        document.documentElement.classList.toggle("dark", savedDark);
+      } catch {
+        // ignore
+      }
 
       const params = new URLSearchParams(window.location.search);
       const urlTag = params.get("tag");
@@ -1315,6 +1343,8 @@ export function BipostApp({
         user={user}
         storageMode={storageMode}
         posts={posts}
+        darkMode={darkMode}
+        onToggleDarkMode={handleToggleDarkMode}
         onClose={() => setAuthModalOpen(false)}
         onLogin={handleLogin}
         onRegister={handleRegister}

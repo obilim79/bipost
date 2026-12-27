@@ -11,11 +11,13 @@ import {
   MagnifyingGlass,
   MapPin,
   MapTrifold,
+  MoonStars,
   NoteBlank,
   PencilSimple,
   Plus,
   SignIn,
   SignOut,
+  Sun,
   Trash,
   UserCircle,
   UserPlus,
@@ -33,6 +35,8 @@ interface AuthModalProps {
   user: AuthSession | null;
   storageMode: string;
   posts: Post[];
+  darkMode: boolean;
+  onToggleDarkMode: () => void;
   onClose: () => void;
   onLogin: (username: string, password: string) => Promise<string | null>;
   onRegister: (
@@ -62,6 +66,8 @@ export function AuthModal({
   user,
   storageMode,
   posts,
+  darkMode,
+  onToggleDarkMode,
   onClose,
   onLogin,
   onRegister,
@@ -414,6 +420,57 @@ export function AuthModal({
                     </span>
                     <ArrowRight weight="bold" className="w-4 h-4" />
                   </button>
+
+                  {/* Profil Ayarı: Gece Görünümü (Dark Mod) */}
+                  <div
+                    id="profileAppearanceSetting"
+                    className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                          darkMode
+                            ? "bg-indigo-600 text-white"
+                            : "bg-amber-100 text-amber-700"
+                        }`}
+                      >
+                        {darkMode ? (
+                          <MoonStars weight="fill" className="w-5 h-5" />
+                        ) : (
+                          <Sun weight="fill" className="w-5 h-5" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900">
+                          Gece Görünümü (Dark Mod)
+                        </p>
+                        <p className="text-[11px] text-slate-500 truncate">
+                          {darkMode
+                            ? "Koyu tema aktif"
+                            : "Aydınlık tema aktif"}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      id="darkModeToggleBtn"
+                      role="switch"
+                      aria-checked={darkMode}
+                      aria-label="Gece görünümü (Dark Mod) aç veya kapat"
+                      onClick={onToggleDarkMode}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                        darkMode ? "bg-indigo-600" : "bg-slate-300"
+                      }`}
+                    >
+                      <span
+                        style={{ backgroundColor: "#ffffff" }}
+                        className={`inline-block h-4.5 w-4.5 rounded-full shadow-sm transition-transform ${
+                          darkMode ? "translate-x-5.5" : "translate-x-0.5"
+                        }`}
+                      />
+                    </button>
+                  </div>
 
                   <button
                     type="button"
