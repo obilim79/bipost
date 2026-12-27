@@ -1067,7 +1067,7 @@ export async function createPost(input: {
     StoredPost[],
     { hashtags: HashtagCount[] }
   >("posts", [], (posts) => {
-    const next = [newPost, ...posts].slice(0, 150);
+    const next = [newPost, ...posts].slice(0, 500);
     return { next, result: { hashtags: computeHashtags(next) } };
   });
 

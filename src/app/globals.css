@@ -45,6 +45,35 @@ body {
   border: none !important;
 }
 
+.bipost-pin-stack-shell {
+  position: relative;
+  width: 112px;
+  height: 112px;
+}
+
+.bipost-pin-stack-back-1 {
+  position: absolute;
+  inset: 0;
+  border-radius: 14px;
+  background: #ffffff;
+  border-width: 2px;
+  border-style: solid;
+  transform: translate(5px, -5px) rotate(3deg);
+  opacity: 0.9;
+  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.16);
+}
+
+.bipost-pin-stack-back-2 {
+  position: absolute;
+  inset: 0;
+  border-radius: 14px;
+  background: #f8fafc;
+  border-width: 2px;
+  border-style: solid;
+  transform: translate(-4px, -3px) rotate(-3deg);
+  opacity: 0.8;
+}
+
 .bipost-square-pin {
   width: 112px;
   height: 112px;
@@ -57,6 +86,7 @@ body {
   flex-direction: column;
   overflow: hidden;
   position: relative;
+  z-index: 2;
   cursor: pointer;
   transition: transform 0.15s ease, box-shadow 0.15s ease;
   font-family: "Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif;
@@ -65,6 +95,26 @@ body {
 .bipost-square-pin:hover {
   transform: translateY(-3px);
   box-shadow: 0 14px 26px -6px rgba(15, 23, 42, 0.36);
+}
+
+.bipost-pin-count-badge {
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  z-index: 5;
+  min-width: 28px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 999px;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.32);
+  pointer-events: none;
 }
 
 .bipost-pin-pointer {
@@ -78,7 +128,7 @@ body {
   transform: rotate(45deg);
   margin-top: -7px;
   position: relative;
-  z-index: 2;
+  z-index: 3;
 }
 
 .bipost-pin-drop {
