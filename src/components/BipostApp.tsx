@@ -251,21 +251,24 @@ export function BipostApp({
     };
   }, [clientId, syncBoard]);
 
-  // Escape key closes modals/drawers
+  // Escape key closes modals/drawers (stacked EditPostModal closes first)
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
+        if (editingPost) {
+          setEditingPost(null);
+          return;
+        }
         setContactPost(null);
         setChatDrawerOpen(false);
         setDmDrawerOpen(false);
         setAuthModalOpen(false);
-        setEditingPost(null);
         setLightbox(null);
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [editingPost]);
 
   const filteredPosts = useMemo(() => {
     const q = searchQuery.toLocaleLowerCase("tr-TR").trim();
@@ -344,6 +347,42 @@ export function BipostApp({
     setViewMode("map");
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
+
+  // Profile -> List jump (clears filters if they would hide the user's listing)
+  const handleViewPostFromProfile = useCallback(
+    (post: Post) => {
+      const visibleInFiltered = filteredPosts.some((p) => p.id === post.id);
+      if (!visibleInFiltered) {
+        setActiveHashtag(null);
+        setActiveCategory(null);
+        setSearchQuery("");
+      }
+      setViewMode("list");
+      setHighlightedPostId(post.id);
+      setTimeout(() => {
+        document
+          .getElementById(`post-card-${post.id}`)
+          ?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 120);
+    },
+    [filteredPosts]
+  );
+
+  // Profile -> Map jump (clears filters if they would hide the user's listing)
+  const handleShowPostOnMapFromProfile = useCallback(
+    (post: Post) => {
+      const visibleInFiltered = filteredPosts.some((p) => p.id === post.id);
+      if (!visibleInFiltered) {
+        setActiveHashtag(null);
+        setActiveCategory(null);
+        setSearchQuery("");
+      }
+      setMapFocusedPostId(post.id);
+      setViewMode("map");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    },
+    [filteredPosts]
+  );
 
   /* ==================== AUTH HANDLERS ==================== */
 
@@ -1275,10 +1314,16 @@ export function BipostApp({
         open={authModalOpen}
         user={user}
         storageMode={storageMode}
+        posts={posts}
         onClose={() => setAuthModalOpen(false)}
         onLogin={handleLogin}
         onRegister={handleRegister}
         onLogout={handleLogout}
+        onEditPost={(p) => setEditingPost(p)}
+        onDeletePost={handleDeletePost}
+        onViewPost={handleViewPostFromProfile}
+        onShowPostOnMap={handleShowPostOnMapFromProfile}
+        onCreatePost={scrollToComposer}
       />
 
       {/* İlan Düzenleme Modalı */}

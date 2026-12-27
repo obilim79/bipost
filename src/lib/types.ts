@@ -118,12 +118,13 @@ export interface Post {
   userVote: -1 | 0 | 1;
   canEdit?: boolean;
   canDelete?: boolean;
+  isMine?: boolean;
   timestamp: number;
   editedAt?: number;
   comments: PostComment[];
 }
 
-export interface StoredPost extends Omit<Post, "userVote" | "canEdit" | "canDelete"> {
+export interface StoredPost extends Omit<Post, "userVote" | "canEdit" | "canDelete" | "isMine"> {
   ownerUserId?: string | null;
   ownerClientId?: string;
 }

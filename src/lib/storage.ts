@@ -884,6 +884,11 @@ function toClientPost(
       ? votesMap[stored.id][actorId]
       : 0;
 
+  const isMine = Boolean(
+    sessionUserId &&
+      (stored.ownerUserId === sessionUserId ||
+        stored.ownerClientId === sessionUserId)
+  );
   const manageable = canManagePost(stored, sessionUserId, isAdmin);
 
   return {
@@ -904,6 +909,7 @@ function toClientPost(
     userVote,
     canEdit: manageable,
     canDelete: manageable,
+    isMine,
     timestamp: stored.timestamp,
     editedAt: stored.editedAt,
     comments: stored.comments.map((c) => ({
