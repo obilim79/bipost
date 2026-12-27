@@ -39,19 +39,20 @@ body {
   box-shadow: 0 12px 26px -6px rgba(15, 23, 42, 0.1), 0 6px 12px -6px rgba(15, 23, 42, 0.06);
 }
 
-/* Harita Sabit Boyutlu Kare Post-it Pin Stili (Zoom ile büyümez/küçülmez) */
+/* Harita Sabit Boyutlu Kare İlan Pin Stili (Zoom ile büyümez/küçülmez) */
 .bipost-map-marker-wrap {
   background: transparent !important;
   border: none !important;
 }
 
 .bipost-square-pin {
-  width: 92px;
-  height: 92px;
-  border-radius: 12px;
-  border-width: 2px;
+  width: 112px;
+  height: 112px;
+  border-radius: 14px;
+  border-width: 2.5px;
   border-style: solid;
-  box-shadow: 0 8px 18px -4px rgba(15, 23, 42, 0.28);
+  background: #ffffff;
+  box-shadow: 0 10px 22px -5px rgba(15, 23, 42, 0.28), 0 4px 8px -4px rgba(15, 23, 42, 0.12);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -63,18 +64,29 @@ body {
 
 .bipost-square-pin:hover {
   transform: translateY(-3px);
-  box-shadow: 0 14px 24px -6px rgba(15, 23, 42, 0.35);
+  box-shadow: 0 14px 26px -6px rgba(15, 23, 42, 0.36);
 }
 
-.bipost-pin-tip {
-  width: 0;
-  height: 0;
-  margin: -1px auto 0;
-  border-left: 8px solid transparent;
-  border-right: 8px solid transparent;
-  border-top-width: 10px;
-  border-top-style: solid;
-  filter: drop-shadow(0 2px 2px rgba(15, 23, 42, 0.2));
+.bipost-pin-pointer {
+  width: 12px;
+  height: 12px;
+  background: #ffffff;
+  border-right-width: 2.5px;
+  border-bottom-width: 2.5px;
+  border-right-style: solid;
+  border-bottom-style: solid;
+  transform: rotate(45deg);
+  margin-top: -7px;
+  position: relative;
+  z-index: 2;
+}
+
+.bipost-pin-drop {
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 2px 3px rgba(15, 23, 42, 0.28));
 }
 
 .leaflet-container {

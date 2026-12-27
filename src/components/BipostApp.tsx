@@ -1087,6 +1087,7 @@ export function BipostApp({
               focusedPostId={mapFocusedPostId}
               onSelectCategory={(cat) => setActiveCategory(cat)}
               onSelectPost={handleSelectPostFromMap}
+              onVote={handleVote}
             />
           ) : (
             <>

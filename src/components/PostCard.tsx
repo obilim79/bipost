@@ -8,6 +8,7 @@ import {
   ChatText,
   EnvelopeSimple,
   FileArrowDown,
+  Heart,
   MapPin,
   PencilSimple,
   PhoneCall,
@@ -318,6 +319,21 @@ export function PostCard({
 
         {/* Alt Aksiyonlar */}
         <div className="mt-3 pt-2.5 border-t border-black/10 flex flex-wrap items-center gap-4 text-xs font-semibold text-slate-700">
+          <button
+            type="button"
+            onClick={() => handleVote(1)}
+            disabled={voting}
+            title="Beğen / Oyla"
+            className="flex items-center gap-1.5 hover:text-rose-600 transition-colors cursor-pointer"
+          >
+            <Heart
+              weight="fill"
+              className={`w-4 h-4 ${
+                post.userVote === 1 ? "text-rose-600" : "text-rose-500"
+              }`}
+            />
+            <span>{post.votes}</span>
+          </button>
           <button
             type="button"
             onClick={() => setCommentsOpen((v) => !v)}
