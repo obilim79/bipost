@@ -77,6 +77,20 @@ async function compressImageFile(file: File): Promise<string> {
   });
 }
 
+const NON_GEO_LOCATION_PATTERNS =
+  /^(uzaktan|remote|online|türkiye geneli|turkiye geneli|her yer|evden)$/i;
+
+function composeAddressLabel(
+  neighborhood: string,
+  district: string,
+  city: string
+): string {
+  return [neighborhood.trim(), district.trim(), city.trim()]
+    .filter(Boolean)
+    .join(", ")
+    .slice(0, 80);
+}
+
 export function PostComposer({
   defaultAuthor,
   defaultContact,
@@ -89,6 +103,10 @@ export function PostComposer({
   const [category, setCategory] = useState<string>(CATEGORIES[0].value);
   const [price, setPrice] = useState("");
   const [location, setLocation] = useState("");
+  const [city, setCity] = useState("");
+  const [district, setDistrict] = useState("");
+  const [neighborhood, setNeighborhood] = useState("");
+  const [showManualAddress, setShowManualAddress] = useState(false);
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(
     null
   );
@@ -116,6 +134,33 @@ export function PostComposer({
     .slice(0, 3)
     .toUpperCase();
 
+  function updateStructuredAddress(next: {
+    city?: string;
+    district?: string;
+    neighborhood?: string;
+  }) {
+    const nextCity = next.city !== undefined ? next.city : city;
+    const nextDistrict = next.district !== undefined ? next.district : district;
+    const nextNeighborhood =
+      next.neighborhood !== undefined ? next.neighborhood : neighborhood;
+
+    setCity(nextCity);
+    setDistrict(nextDistrict);
+    setNeighborhood(nextNeighborhood);
+    setLocation(composeAddressLabel(nextNeighborhood, nextDistrict, nextCity));
+    setCoords(null);
+    setGeoError(null);
+  }
+
+  function clearAllLocation() {
+    setCoords(null);
+    setLocation("");
+    setCity("");
+    setDistrict("");
+    setNeighborhood("");
+    setGeoError(null);
+  }
+
   function handleAutoLocate() {
     if (!navigator.geolocation) {
       setGeoError("Tarayıcınız otomatik konum bulmayı desteklemiyor.");
@@ -135,6 +180,11 @@ export function PostComposer({
           if (res.ok) {
             const data = await res.json();
             setLocation(data.label || `${lat.toFixed(4)}, ${lng.toFixed(4)}`);
+            if (typeof data.city === "string") setCity(data.city);
+            if (typeof data.district === "string") setDistrict(data.district);
+            if (typeof data.neighborhood === "string") {
+              setNeighborhood(data.neighborhood);
+            }
           } else {
             setLocation(`${lat.toFixed(4)}, ${lng.toFixed(4)}`);
           }
@@ -149,33 +199,96 @@ export function PostComposer({
       () => {
         setLocating(false);
         setGeoError(
-          "Konum alınamadı. Tarayıcı konum iznini açabilir veya konumu boş bırakabilirsiniz."
+          "Konum alınamadı. Tarayıcı konum iznini açabilir veya şehir/ilçe elle girebilirsiniz."
         );
       },
       { enableHighAccuracy: true, timeout: 8000 }
     );
   }
 
+  async function resolveAddressCoords(options: {
+    silent?: boolean;
+  } = {}): Promise<{
+    lat: number;
+    lng: number;
+    label: string;
+    precision?: string;
+  } | null> {
+    const cleanCity = city.trim();
+    const cleanDistrict = district.trim();
+    const cleanNeighborhood = neighborhood.trim();
+    const cleanLocation = location.trim();
+
+    let url = "";
+    if (cleanCity && cleanDistrict) {
+      const params = new URLSearchParams({
+        city: cleanCity,
+        district: cleanDistrict,
+      });
+      if (cleanNeighborhood) {
+        params.set("neighborhood", cleanNeighborhood);
+      }
+      url = `/api/geocode?${params.toString()}`;
+    } else if (cleanLocation) {
+      if (options.silent && NON_GEO_LOCATION_PATTERNS.test(cleanLocation)) {
+        return null;
+      }
+      url = `/api/geocode?q=${encodeURIComponent(cleanLocation)}`;
+    } else {
+      return null;
+    }
+
+    try {
+      const res = await fetch(url);
+      const data = await res.json();
+      if (!res.ok || typeof data.lat !== "number" || typeof data.lng !== "number") {
+        if (!options.silent) {
+          setGeoError(data.error || "Konum haritada bulunamadı.");
+        }
+        return null;
+      }
+      return {
+        lat: data.lat,
+        lng: data.lng,
+        label:
+          (cleanCity && cleanDistrict
+            ? composeAddressLabel(cleanNeighborhood, cleanDistrict, cleanCity)
+            : "") ||
+          data.label ||
+          cleanLocation,
+        precision: data.precision,
+      };
+    } catch {
+      if (!options.silent) {
+        setGeoError("Konum servisi şu an yanıt vermiyor.");
+      }
+      return null;
+    }
+  }
+
   async function handleGeocodeManualLocation() {
-    const query = location.trim();
-    if (!query) {
+    const hasStructured = Boolean(city.trim() || district.trim() || neighborhood.trim());
+    if (hasStructured && (!city.trim() || !district.trim())) {
+      setGeoError("Haritada konum bulmak için en az Şehir ve İlçe girin.");
+      return;
+    }
+    if (!hasStructured && !location.trim()) {
       handleAutoLocate();
       return;
     }
+
     setLocating(true);
     setGeoError(null);
     try {
-      const res = await fetch(`/api/geocode?q=${encodeURIComponent(query)}`);
-      const data = await res.json();
-      if (!res.ok) {
-        setGeoError(data.error || "Konum haritada bulunamadı.");
-        return;
+      const resolved = await resolveAddressCoords({ silent: false });
+      if (!resolved) return;
+      setCoords({ lat: resolved.lat, lng: resolved.lng });
+      if (resolved.label) setLocation(resolved.label);
+      if (neighborhood.trim() && resolved.precision === "district") {
+        onToast("İlçe merkezi haritada işaretlendi!");
+      } else {
+        onToast("Konum haritada işaretlendi!");
       }
-      setCoords({ lat: data.lat, lng: data.lng });
-      if (data.label) setLocation(data.label);
-      onToast("Konum haritada işaretlendi!");
-    } catch {
-      setGeoError("Konum servisi şu an yanıt vermiyor.");
     } finally {
       setLocating(false);
     }
@@ -232,15 +345,27 @@ export function PostComposer({
 
     setSubmitting(true);
     try {
-      const trimmedLocation = location.trim();
+      let finalLocation =
+        location.trim() || composeAddressLabel(neighborhood, district, city);
+      let finalCoords = finalLocation ? coords : null;
+
+      // Şehir/İlçe(/Mahalle) veya konum elle girildiyse ama henüz pinlenmediyse otomatik çözümle
+      if (finalLocation && !finalCoords) {
+        const resolved = await resolveAddressCoords({ silent: true });
+        if (resolved) {
+          finalCoords = { lat: resolved.lat, lng: resolved.lng };
+          if (resolved.label) finalLocation = resolved.label;
+        }
+      }
+
       const ok = await onPublish({
         author: author.trim() || defaultAuthor,
         contact: contact.trim() || defaultContact,
         category,
         price: price.trim(),
-        location: trimmedLocation,
-        lat: trimmedLocation && coords ? coords.lat : null,
-        lng: trimmedLocation && coords ? coords.lng : null,
+        location: finalLocation,
+        lat: finalLocation && finalCoords ? finalCoords.lat : null,
+        lng: finalLocation && finalCoords ? finalCoords.lng : null,
         text: text.trim(),
         image: uploadedPhoto || imageUrl.trim(),
         file: uploadedFile,
@@ -252,6 +377,10 @@ export function PostComposer({
         setText("");
         setPrice("");
         setLocation("");
+        setCity("");
+        setDistrict("");
+        setNeighborhood("");
+        setShowManualAddress(false);
         setCoords(null);
         setGeoError(null);
         setImageUrl("");
@@ -307,7 +436,7 @@ export function PostComposer({
               />
             </div>
 
-            {/* Sahibinden Tarzı: Kategori, Fiyat ve Konum (Otomatik Bulma ile) */}
+            {/* Sahibinden Tarzı: Kategori, Fiyat ve Konum (Otomatik & Elle Şehir/İlçe/Mahalle) */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <select
                 id="postCategory"
@@ -338,13 +467,31 @@ export function PostComposer({
                   value={location}
                   onChange={(e) => {
                     setLocation(e.target.value);
+                    setCity("");
+                    setDistrict("");
+                    setNeighborhood("");
+                    setCoords(null);
                     setGeoError(null);
-                    if (!e.target.value.trim()) setCoords(null);
                   }}
-                  placeholder="Konum (isteğe bağlı)"
+                  placeholder="Konum (Şehir, İlçe)"
                   maxLength={80}
                   className="flex-1 min-w-0 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium outline-none focus:bg-white focus:border-indigo-500 transition-colors"
                 />
+                <button
+                  type="button"
+                  id="manualAddressToggleBtn"
+                  onClick={() => setShowManualAddress((v) => !v)}
+                  title="Şehir, İlçe, Mahalle elle gir"
+                  aria-label="Şehir, İlçe, Mahalle elle gir"
+                  aria-expanded={showManualAddress}
+                  className={`px-2 py-1.5 rounded-lg border text-xs font-semibold transition-colors flex items-center justify-center shrink-0 cursor-pointer ${
+                    showManualAddress
+                      ? "bg-indigo-600 border-indigo-600 text-white"
+                      : "bg-slate-50 hover:bg-indigo-50 border-slate-200 text-slate-600 hover:text-indigo-700"
+                  }`}
+                >
+                  <MapPin weight="bold" className="w-4 h-4" />
+                </button>
                 <button
                   type="button"
                   id="autoLocateBtn"
@@ -366,6 +513,76 @@ export function PostComposer({
               </div>
             </div>
 
+            {/* Elle Şehir / İlçe / Mahalle Giriş Paneli */}
+            {showManualAddress && (
+              <div
+                id="manualAddressPanel"
+                className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-700 flex items-center gap-1">
+                    <MapPin weight="fill" className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>Elle Adres Gir (Haritada Pinle)</span>
+                  </span>
+                  <span className="text-[10px] text-slate-500">
+                    Şehir + İlçe yeterli, Mahalle isteğe bağlı
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    id="postCity"
+                    value={city}
+                    onChange={(e) =>
+                      updateStructuredAddress({ city: e.target.value })
+                    }
+                    placeholder="Şehir (örn: Bursa)"
+                    maxLength={40}
+                    className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium outline-none focus:border-indigo-500"
+                  />
+                  <input
+                    type="text"
+                    id="postDistrict"
+                    value={district}
+                    onChange={(e) =>
+                      updateStructuredAddress({ district: e.target.value })
+                    }
+                    placeholder="İlçe (örn: Nilüfer)"
+                    maxLength={40}
+                    className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium outline-none focus:border-indigo-500"
+                  />
+                  <input
+                    type="text"
+                    id="postNeighborhood"
+                    value={neighborhood}
+                    onChange={(e) =>
+                      updateStructuredAddress({ neighborhood: e.target.value })
+                    }
+                    placeholder="Mahalle (isteğe bağlı)"
+                    maxLength={40}
+                    className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] text-slate-500 truncate">
+                    {city.trim() && district.trim()
+                      ? `Adres: ${composeAddressLabel(neighborhood, district, city)}`
+                      : "Şehir ve ilçe yazıp Haritada Bul'a basabilir veya doğrudan paylaşabilirsiniz."}
+                  </span>
+                  <button
+                    type="button"
+                    id="geocodeManualAddressBtn"
+                    onClick={handleGeocodeManualLocation}
+                    disabled={locating || !city.trim() || !district.trim()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-[11px] font-semibold transition-colors shrink-0 cursor-pointer"
+                  >
+                    <MapPin weight="bold" className="w-3 h-3" />
+                    <span>{locating ? "Aranıyor..." : "Haritada Bul"}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Harita Konum Durum Şeridi (Yalnızca konum girildiğinde veya hata oluştuğunda) */}
             {(coords || (location.trim() && !coords) || geoError) && (
               <div className="space-y-1">
@@ -382,10 +599,7 @@ export function PostComposer({
                     </span>
                     <button
                       type="button"
-                      onClick={() => {
-                        setCoords(null);
-                        setLocation("");
-                      }}
+                      onClick={clearAllLocation}
                       className="text-rose-600 hover:underline font-semibold shrink-0 cursor-pointer"
                     >
                       Kaldır
@@ -393,14 +607,16 @@ export function PostComposer({
                   </div>
                 ) : location.trim() ? (
                   <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
-                    <span>Haritada da görünmesi için konumu pinleyin (isteğe bağlı).</span>
+                    <span className="truncate">
+                      Paylaşınca haritada otomatik pinlenir veya şimdi doğrulayabilirsiniz.
+                    </span>
                     <button
                       type="button"
                       onClick={handleGeocodeManualLocation}
                       disabled={locating}
                       className="text-indigo-600 hover:underline font-semibold shrink-0 cursor-pointer"
                     >
-                      Haritada Pinle
+                      {locating ? "Aranıyor..." : "Haritada Pinle"}
                     </button>
                   </div>
                 ) : null}
