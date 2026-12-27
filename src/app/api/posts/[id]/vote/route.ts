@@ -22,7 +22,13 @@ export async function POST(
       request.headers.get("x-bipost-client") ||
       (typeof body.clientId === "string" ? body.clientId : "anon");
 
-    const post = await votePost(id, actorId, delta, Boolean(session?.isAdmin));
+    const post = await votePost(
+      id,
+      actorId,
+      delta,
+      Boolean(session?.isAdmin),
+      session?.uid
+    );
     return NextResponse.json({ post });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Oy verilemedi.";

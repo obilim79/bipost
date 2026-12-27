@@ -10,7 +10,12 @@ export default async function HomePage() {
   const actorId = session?.uid;
 
   const [board, chat] = await Promise.all([
-    getBoardSnapshot({ actorId, isAdmin, sort: "newest" }),
+    getBoardSnapshot({
+      actorId,
+      sessionUserId: session?.uid,
+      isAdmin,
+      sort: "newest",
+    }),
     getChatSnapshot(actorId, isAdmin),
   ]);
 

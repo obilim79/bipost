@@ -21,6 +21,7 @@ export async function GET(request: NextRequest) {
 
     const data = await getBoardSnapshot({
       actorId,
+      sessionUserId: session?.uid,
       isAdmin: Boolean(session?.isAdmin),
       query,
       tag,
@@ -54,12 +55,15 @@ export async function POST(request: NextRequest) {
       category: body.category,
       price: body.price,
       location: body.location,
+      lat: body.lat ?? null,
+      lng: body.lng ?? null,
       text: typeof body.text === "string" ? body.text : "",
       image: body.image,
       file: body.file ?? null,
       link: body.link,
       color: body.color,
       actorId,
+      sessionUserId: session?.uid,
       isAdmin: Boolean(session?.isAdmin),
     });
 

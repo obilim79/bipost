@@ -21,7 +21,8 @@ export async function POST(
         (typeof body.author === "string" ? body.author : undefined),
       typeof body.text === "string" ? body.text : "",
       actorId,
-      Boolean(session?.isAdmin)
+      Boolean(session?.isAdmin),
+      session?.uid
     );
     return NextResponse.json(result, { status: 201 });
   } catch (error) {

@@ -15,6 +15,7 @@ import type { AuthSession } from "@/lib/types";
 interface AuthModalProps {
   open: boolean;
   user: AuthSession | null;
+  storageMode: string;
   onClose: () => void;
   onLogin: (username: string, password: string) => Promise<string | null>;
   onRegister: (
@@ -28,6 +29,7 @@ interface AuthModalProps {
 export function AuthModal({
   open,
   user,
+  storageMode,
   onClose,
   onLogin,
   onRegister,
@@ -99,7 +101,7 @@ export function AuthModal({
             )}
             <span>
               {user
-                ? "Hesabım"
+                ? "Profilim"
                 : mode === "login"
                   ? "Kullanıcı Girişi"
                   : "Yeni Hesap Oluştur"}
@@ -117,7 +119,7 @@ export function AuthModal({
 
         {user ? (
           <div className="space-y-4">
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-bold text-slate-900 text-base">
                   {user.handle}
@@ -129,17 +131,39 @@ export function AuthModal({
                   </span>
                 )}
               </div>
+
               {user.contact && (
                 <p className="text-xs text-slate-600">{user.contact}</p>
               )}
+
               {user.isAdmin ? (
-                <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5 leading-relaxed">
-                  Admin yetkisi aktif. Panodaki tüm ilanları, yorumları, canlı sohbet mesajlarını ve özel mesajları tek tıkla silebilirsiniz.
-                </p>
+                <div
+                  id="profileAdminPanel"
+                  className="space-y-2 pt-1"
+                >
+                  <div className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl p-3 leading-relaxed space-y-2">
+                    <p>
+                      <strong>Admin Modu Aktif ({user.handle}):</strong> Tüm ilanları, yorumları, canlı sohbet mesajlarını ve özel mesajları düzenleyip kalıcı olarak silebilirsiniz.
+                    </p>
+                    {storageMode !== "ephemeral-serverless" ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[11px] font-bold">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                        Veritabanı Bağlı
+                      </span>
+                    ) : (
+                      <div
+                        role="alert"
+                        className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-medium"
+                      >
+                        <strong>Ortak Veritabanı Bağlı Değil:</strong> Vercel panelinde <strong>Storage</strong> üzerinden veritabanı bağlayıp Redeploy edin.
+                      </div>
+                    )}
+                  </div>
+                </div>
               ) : (
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-slate-500 leading-relaxed">
                   İlan, yorum, sohbet ve özel mesajlarınız otomatik olarak{" "}
-                  <strong>{user.handle}</strong> adıyla paylaşılır.
+                  <strong>{user.handle}</strong> adıyla paylaşılır. Kendi ilanlarınızı dilediğiniz zaman düzenleyebilir veya silebilirsiniz.
                 </p>
               )}
             </div>
@@ -192,6 +216,10 @@ export function AuthModal({
                 <span>Kayıt Ol</span>
               </button>
             </div>
+
+            <p className="text-[11px] text-slate-500">
+              İlanlarınızı daha sonra düzenleyebilmek veya silebilmek için hesabınızla giriş yapın.
+            </p>
 
             {error && (
               <div

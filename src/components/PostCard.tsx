@@ -9,6 +9,7 @@ import {
   EnvelopeSimple,
   FileArrowDown,
   MapPin,
+  PencilSimple,
   PhoneCall,
   ShareNetwork,
   Trash,
@@ -22,8 +23,10 @@ interface PostCardProps {
   onVote: (postId: string, delta: -1 | 1) => Promise<void>;
   onAddComment: (postId: string, text: string) => Promise<boolean>;
   onDeleteComment?: (postId: string, commentId: string) => Promise<void>;
+  onEdit?: (post: Post) => void;
   onDelete?: (postId: string) => Promise<void>;
   onFilterHashtag: (tag: string) => void;
+  onShowOnMap?: (post: Post) => void;
   onOpenContact: (post: Post) => void;
   onOpenImage: (src: string, caption: string) => void;
   onShare: (post: Post) => void;
@@ -68,8 +71,10 @@ export function PostCard({
   onVote,
   onAddComment,
   onDeleteComment,
+  onEdit,
   onDelete,
   onFilterHashtag,
+  onShowOnMap,
   onOpenContact,
   onOpenImage,
   onShare,
@@ -83,6 +88,12 @@ export function PostCard({
   const color =
     BAND_COLORS.find((c) => c.id === post.color) ??
     BAND_COLORS[fallbackIndex % BAND_COLORS.length];
+
+  const hasMapCoords =
+    typeof post.lat === "number" &&
+    Number.isFinite(post.lat) &&
+    typeof post.lng === "number" &&
+    Number.isFinite(post.lng);
 
   async function handleVote(delta: -1 | 1) {
     if (voting) return;
@@ -163,7 +174,7 @@ export function PostCard({
       <div className="flex-1 p-4 pt-5 min-w-0">
         {/* Üst Bilgi */}
         <div className="flex items-center justify-between gap-2 mb-2">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
             <span className="text-sm font-bold text-slate-900 truncate">
               {post.author}
             </span>
@@ -173,8 +184,25 @@ export function PostCard({
             >
               • {timeAgoTR(post.timestamp)}
             </span>
+            {post.editedAt && (
+              <span className="text-[10px] text-slate-500 italic shrink-0">
+                (düzenlendi)
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            {post.canEdit && onEdit && (
+              <button
+                type="button"
+                onClick={() => onEdit(post)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/85 hover:bg-amber-500 text-slate-700 hover:text-white border border-slate-200/80 text-xs font-semibold transition-colors cursor-pointer"
+                title="İlanı düzenle"
+                aria-label="İlanı düzenle"
+              >
+                <PencilSimple weight="bold" className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Düzenle</span>
+              </button>
+            )}
             {post.canDelete && onDelete && (
               <button
                 type="button"
@@ -211,12 +239,23 @@ export function PostCard({
                 {post.price}
               </span>
             )}
-            {post.location && (
-              <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-white/75 text-amber-800 text-[11px] font-medium">
-                <MapPin weight="bold" className="w-3 h-3" />
-                {post.location}
-              </span>
-            )}
+            {post.location &&
+              (hasMapCoords && onShowOnMap ? (
+                <button
+                  type="button"
+                  onClick={() => onShowOnMap(post)}
+                  title="Haritada göster"
+                  className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-white/85 hover:bg-indigo-600 text-amber-800 hover:text-white border border-amber-300/70 text-[11px] font-semibold transition-colors cursor-pointer"
+                >
+                  <MapPin weight="fill" className="w-3 h-3" />
+                  <span>{post.location}</span>
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-white/75 text-amber-800 text-[11px] font-medium">
+                  <MapPin weight="bold" className="w-3 h-3" />
+                  {post.location}
+                </span>
+              ))}
           </div>
         )}
 

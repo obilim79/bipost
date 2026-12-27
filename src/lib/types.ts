@@ -107,6 +107,8 @@ export interface Post {
   category: string;
   price: string;
   location: string;
+  lat?: number | null;
+  lng?: number | null;
   text: string;
   image: string;
   file: PostFile | null;
@@ -114,12 +116,15 @@ export interface Post {
   color: BandColorId;
   votes: number;
   userVote: -1 | 0 | 1;
+  canEdit?: boolean;
   canDelete?: boolean;
   timestamp: number;
+  editedAt?: number;
   comments: PostComment[];
 }
 
-export interface StoredPost extends Omit<Post, "userVote" | "canDelete"> {
+export interface StoredPost extends Omit<Post, "userVote" | "canEdit" | "canDelete"> {
+  ownerUserId?: string | null;
   ownerClientId?: string;
 }
 

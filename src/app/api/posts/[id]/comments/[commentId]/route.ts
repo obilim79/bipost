@@ -9,16 +9,24 @@ export async function DELETE(
   context: { params: Promise<{ id: string; commentId: string }> }
 ) {
   try {
-    const { id, commentId } = await context.params;
     const session = await getServerSession();
+    if (!session) {
+      return NextResponse.json(
+        { error: "Yorum silmek için giriş yapmalısınız." },
+        { status: 401 }
+      );
+    }
+
+    const { id, commentId } = await context.params;
     const actorId =
-      session?.uid || request.headers.get("x-bipost-client") || undefined;
+      session.uid || request.headers.get("x-bipost-client") || undefined;
 
     const post = await deleteComment(
       id,
       commentId,
-      actorId,
-      Boolean(session?.isAdmin)
+      session.uid,
+      Boolean(session.isAdmin),
+      actorId
     );
     return NextResponse.json({ post });
   } catch (error) {

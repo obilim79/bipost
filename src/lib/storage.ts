@@ -826,16 +826,65 @@ export async function registerUser(input: {
 
 /* ==================== BOARD & POSTS ==================== */
 
+function parseCoordinates(
+  rawLat: unknown,
+  rawLng: unknown
+): { lat: number | null; lng: number | null } {
+  const lat =
+    typeof rawLat === "number"
+      ? rawLat
+      : typeof rawLat === "string" && rawLat.trim() !== ""
+        ? Number(rawLat)
+        : NaN;
+  const lng =
+    typeof rawLng === "number"
+      ? rawLng
+      : typeof rawLng === "string" && rawLng.trim() !== ""
+        ? Number(rawLng)
+        : NaN;
+
+  if (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  ) {
+    return {
+      lat: Math.round(lat * 1_000_000) / 1_000_000,
+      lng: Math.round(lng * 1_000_000) / 1_000_000,
+    };
+  }
+  return { lat: null, lng: null };
+}
+
+function canManagePost(
+  stored: StoredPost,
+  sessionUserId?: string,
+  isAdmin = false
+): boolean {
+  if (!sessionUserId) return false;
+  if (isAdmin) return true;
+  return (
+    stored.ownerUserId === sessionUserId ||
+    stored.ownerClientId === sessionUserId
+  );
+}
+
 function toClientPost(
   stored: StoredPost,
   votesMap: VotesMap,
   actorId?: string,
-  isAdmin = false
+  isAdmin = false,
+  sessionUserId?: string
 ): Post {
   const userVote =
     actorId && votesMap[stored.id]?.[actorId]
       ? votesMap[stored.id][actorId]
       : 0;
+
+  const manageable = canManagePost(stored, sessionUserId, isAdmin);
 
   return {
     id: stored.id,
@@ -844,6 +893,8 @@ function toClientPost(
     category: stored.category,
     price: stored.price,
     location: stored.location,
+    lat: typeof stored.lat === "number" ? stored.lat : null,
+    lng: typeof stored.lng === "number" ? stored.lng : null,
     text: stored.text,
     image: stored.image,
     file: stored.file,
@@ -851,16 +902,18 @@ function toClientPost(
     color: stored.color,
     votes: stored.votes,
     userVote,
-    canDelete: Boolean(
-      isAdmin || (actorId && stored.ownerClientId === actorId)
-    ),
+    canEdit: manageable,
+    canDelete: manageable,
     timestamp: stored.timestamp,
+    editedAt: stored.editedAt,
     comments: stored.comments.map((c) => ({
       id: c.id,
       author: c.author,
       text: c.text,
       timestamp: c.timestamp,
-      canDelete: Boolean(isAdmin || (actorId && c.ownerId === actorId)),
+      canDelete: Boolean(
+        isAdmin || (sessionUserId && c.ownerId === sessionUserId)
+      ),
     })),
   };
 }
@@ -880,6 +933,7 @@ export function computeHashtags(posts: StoredPost[]): HashtagCount[] {
 
 export async function getBoardSnapshot(params: {
   actorId?: string;
+  sessionUserId?: string;
   isAdmin?: boolean;
   query?: string;
   tag?: string;
@@ -921,7 +975,13 @@ export async function getBoardSnapshot(params: {
 
   return {
     posts: filtered.map((p) =>
-      toClientPost(p, votes, params.actorId, Boolean(params.isAdmin))
+      toClientPost(
+        p,
+        votes,
+        params.actorId,
+        Boolean(params.isAdmin),
+        params.sessionUserId
+      )
     ),
     totalPosts: posts.length,
     hashtags,
@@ -936,12 +996,15 @@ export async function createPost(input: {
   category?: string;
   price?: string;
   location?: string;
+  lat?: number | null;
+  lng?: number | null;
   text: string;
   image?: string;
   file?: PostFile | null;
   link?: string;
   color?: string;
   actorId?: string;
+  sessionUserId?: string;
   isAdmin?: boolean;
 }): Promise<{ post: Post; hashtags: HashtagCount[] }> {
   const cleanText = input.text.trim();
@@ -973,6 +1036,9 @@ export async function createPost(input: {
     ? (input.color as BandColorId)
     : "indigo";
 
+  const coords = parseCoordinates(input.lat, input.lng);
+  const cleanLocation = (input.location ?? "").trim().slice(0, 80);
+
   const id = `post-${crypto.randomUUID().slice(0, 8)}`;
   const newPost: StoredPost = {
     id,
@@ -982,7 +1048,9 @@ export async function createPost(input: {
       "Canlı sohbet veya özel mesaj üzerinden ulaşabilirsiniz.",
     category: (input.category ?? "İlan / Satılık").trim().slice(0, 40),
     price: (input.price ?? "").trim().slice(0, 40),
-    location: (input.location ?? "").trim().slice(0, 60),
+    location: cleanLocation,
+    lat: coords.lat,
+    lng: coords.lng,
     text: cleanText,
     image: sanitizeImageSrc(input.image),
     file: validatedFile,
@@ -991,6 +1059,7 @@ export async function createPost(input: {
     votes: 1,
     timestamp: Date.now(),
     comments: [],
+    ownerUserId: input.sessionUserId ?? null,
     ownerClientId: input.actorId,
   };
 
@@ -1011,16 +1080,141 @@ export async function createPost(input: {
   }
 
   return {
-    post: toClientPost(newPost, votes, input.actorId, Boolean(input.isAdmin)),
+    post: toClientPost(
+      newPost,
+      votes,
+      input.actorId,
+      Boolean(input.isAdmin),
+      input.sessionUserId
+    ),
+    hashtags,
+  };
+}
+
+export async function updatePost(
+  postId: string,
+  input: {
+    text?: string;
+    category?: string;
+    price?: string;
+    location?: string;
+    lat?: number | null;
+    lng?: number | null;
+    contact?: string;
+    link?: string;
+    color?: string;
+  },
+  sessionUserId?: string,
+  isAdmin = false,
+  actorId?: string
+): Promise<{ post: Post; hashtags: HashtagCount[] }> {
+  if (!sessionUserId) {
+    throw new Error("İlan düzenlemek için giriş yapmalısınız.");
+  }
+
+  const { updatedPost, hashtags } = await updateCollection<
+    StoredPost[],
+    { updatedPost: StoredPost; hashtags: HashtagCount[] }
+  >("posts", [], (posts) => {
+    const idx = posts.findIndex((p) => p.id === postId);
+    if (idx === -1) {
+      throw new Error("İlan bulunamadı.");
+    }
+    const existing = posts[idx];
+    if (!canManagePost(existing, sessionUserId, isAdmin)) {
+      throw new Error("Yalnızca kendi eklediğiniz ilanları düzenleyebilirsiniz.");
+    }
+
+    const nextText =
+      typeof input.text === "string" ? input.text.trim() : existing.text;
+    if (!nextText) {
+      throw new Error("Lütfen bir ileti yazın.");
+    }
+    if (nextText.length > 140) {
+      throw new Error("İleti en fazla 140 karakter olabilir.");
+    }
+
+    const nextColor: BandColorId =
+      typeof input.color === "string" &&
+      VALID_COLORS.has(input.color as BandColorId)
+        ? (input.color as BandColorId)
+        : existing.color;
+
+    let nextLat = existing.lat ?? null;
+    let nextLng = existing.lng ?? null;
+    if (input.lat !== undefined || input.lng !== undefined) {
+      const parsed = parseCoordinates(input.lat, input.lng);
+      nextLat = parsed.lat;
+      nextLng = parsed.lng;
+    }
+
+    const nextLocation =
+      typeof input.location === "string"
+        ? input.location.trim().slice(0, 80)
+        : existing.location;
+
+    if (!nextLocation && input.lat === undefined && input.lng === undefined) {
+      nextLat = null;
+      nextLng = null;
+    }
+
+    const nextPost: StoredPost = {
+      ...existing,
+      text: nextText,
+      category:
+        typeof input.category === "string" && input.category.trim()
+          ? input.category.trim().slice(0, 40)
+          : existing.category,
+      price:
+        typeof input.price === "string"
+          ? input.price.trim().slice(0, 40)
+          : existing.price,
+      location: nextLocation,
+      lat: nextLat,
+      lng: nextLng,
+      contact:
+        typeof input.contact === "string"
+          ? input.contact.trim().slice(0, 120) ||
+            "Canlı sohbet veya özel mesaj üzerinden ulaşabilirsiniz."
+          : existing.contact,
+      link:
+        typeof input.link === "string"
+          ? sanitizeExternalUrl(input.link)
+          : existing.link,
+      color: nextColor,
+      editedAt: Date.now(),
+    };
+
+    const next = [...posts];
+    next[idx] = nextPost;
+    return {
+      next,
+      result: { updatedPost: nextPost, hashtags: computeHashtags(next) },
+    };
+  });
+
+  const votes = await getCollection<VotesMap>("votes", {});
+  return {
+    post: toClientPost(
+      updatedPost,
+      votes,
+      actorId ?? sessionUserId,
+      isAdmin,
+      sessionUserId
+    ),
     hashtags,
   };
 }
 
 export async function deletePost(
   postId: string,
-  actorId?: string,
+  sessionUserId?: string,
   isAdmin = false
 ): Promise<{ deleted: boolean; hashtags: HashtagCount[] }> {
+  if (!sessionUserId) {
+    throw new Error("İlan silmek için giriş yapmalısınız.");
+  }
+
   const result = await updateCollection<
     StoredPost[],
     { deleted: boolean; hashtags: HashtagCount[] }
@@ -1032,7 +1226,7 @@ export async function deletePost(
         result: { deleted: false, hashtags: computeHashtags(posts) },
       };
     }
-    if (!isAdmin && (!actorId || posts[idx].ownerClientId !== actorId)) {
+    if (!canManagePost(posts[idx], sessionUserId, isAdmin)) {
       throw new Error("Yalnızca kendi eklediğiniz ilanları silebilirsiniz.");
     }
     const next = posts.filter((p) => p.id !== postId);
@@ -1063,7 +1257,8 @@ export async function votePost(
   postId: string,
   actorId: string,
   delta: -1 | 1,
-  isAdmin = false
+  isAdmin = false,
+  sessionUserId?: string
 ): Promise<Post> {
   const { prev, nextVotes } = await updateCollection<
     VotesMap,
@@ -1100,7 +1295,7 @@ export async function votePost(
     }
   );
 
-  return toClientPost(updatedPost, nextVotes, actorId, isAdmin);
+  return toClientPost(updatedPost, nextVotes, actorId, isAdmin, sessionUserId);
 }
 
 export async function addComment(
@@ -1108,7 +1303,8 @@ export async function addComment(
   author: string | undefined,
   text: string,
   actorId?: string,
-  isAdmin = false
+  isAdmin = false,
+  sessionUserId?: string
 ): Promise<{ post: Post; comment: PostComment }> {
   const cleanText = text.trim();
   if (!cleanText) {
@@ -1123,7 +1319,7 @@ export async function addComment(
     author: normalizeHandle(author, "@misafir"),
     text: cleanText,
     timestamp: Date.now(),
-    ownerId: actorId,
+    ownerId: sessionUserId,
   };
 
   const updatedPost = await updateCollection<StoredPost[], StoredPost>(
@@ -1146,17 +1342,22 @@ export async function addComment(
 
   const votes = await getCollection<VotesMap>("votes", {});
   return {
-    post: toClientPost(updatedPost, votes, actorId, isAdmin),
-    comment: { ...comment, canDelete: true },
+    post: toClientPost(updatedPost, votes, actorId, isAdmin, sessionUserId),
+    comment: { ...comment, canDelete: Boolean(sessionUserId || isAdmin) },
   };
 }
 
 export async function deleteComment(
   postId: string,
   commentId: string,
-  actorId?: string,
-  isAdmin = false
+  sessionUserId?: string,
+  isAdmin = false,
+  actorId?: string
 ): Promise<Post> {
+  if (!sessionUserId) {
+    throw new Error("Yorum silmek için giriş yapmalısınız.");
+  }
+
   const updatedPost = await updateCollection<StoredPost[], StoredPost>(
     "posts",
     [],
@@ -1169,7 +1370,7 @@ export async function deleteComment(
       if (!target) {
         throw new Error("Yorum bulunamadı.");
       }
-      if (!isAdmin && (!actorId || target.ownerId !== actorId)) {
+      if (!isAdmin && target.ownerId !== sessionUserId) {
         throw new Error("Bu yorumu silme yetkiniz yok.");
       }
       const nextPost: StoredPost = {
@@ -1183,7 +1384,13 @@ export async function deleteComment(
   );
 
   const votes = await getCollection<VotesMap>("votes", {});
-  return toClientPost(updatedPost, votes, actorId, isAdmin);
+  return toClientPost(
+    updatedPost,
+    votes,
+    actorId ?? sessionUserId,
+    isAdmin,
+    sessionUserId
+  );
 }
 
 /* ==================== LIVE CHAT ==================== */

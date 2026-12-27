@@ -9,7 +9,9 @@ import {
   Crown,
   EnvelopeSimple,
   Hash,
+  ListBullets,
   MagnifyingGlass,
+  MapTrifold,
   Megaphone,
   NoteBlank,
   Plus,
@@ -36,6 +38,8 @@ import { ChatPanel } from "./ChatPanel";
 import { ContactModal } from "./ContactModal";
 import { DmDrawer } from "./DmDrawer";
 import { AuthModal } from "./AuthModal";
+import { EditPostModal } from "./EditPostModal";
+import { MapView } from "./MapView";
 
 interface BipostAppProps {
   initialPosts: Post[];
@@ -57,7 +61,10 @@ function getOrCreateClientId(): string {
     if (legacyRaw) {
       const legacy = JSON.parse(legacyRaw);
       if (legacy?.clientId) {
-        window.localStorage.setItem(CLIENT_ID_STORAGE_KEY, String(legacy.clientId));
+        window.localStorage.setItem(
+          CLIENT_ID_STORAGE_KEY,
+          String(legacy.clientId)
+        );
         return String(legacy.clientId);
       }
     }
@@ -94,6 +101,9 @@ export function BipostApp({
   const [directMessages, setDirectMessages] = useState<DirectMessage[]>([]);
   const [onlineCount, setOnlineCount] = useState<number>(initialOnlineCount);
 
+  const [viewMode, setViewMode] = useState<"list" | "map">("list");
+  const [mapFocusedPostId, setMapFocusedPostId] = useState<string | null>(null);
+
   const [searchQuery, setSearchQuery] = useState("");
   const [activeHashtag, setActiveHashtag] = useState<string | null>(null);
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
@@ -105,6 +115,7 @@ export function BipostApp({
   const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
   const [dmDrawerOpen, setDmDrawerOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [editingPost, setEditingPost] = useState<Post | null>(null);
   const [contactPost, setContactPost] = useState<Post | null>(null);
   const [lightbox, setLightbox] = useState<{
     src: string;
@@ -127,7 +138,7 @@ export function BipostApp({
     toastTimerRef.current = setTimeout(() => setToast(null), 2600);
   }, []);
 
-  // Load client ID & URL query params (?tag=, ?post=) after mount
+  // Load client ID & URL query params (?tag=, ?post=, ?view=map) after mount
   useEffect(() => {
     let active = true;
     queueMicrotask(() => {
@@ -137,6 +148,10 @@ export function BipostApp({
       const params = new URLSearchParams(window.location.search);
       const urlTag = params.get("tag");
       const urlPost = params.get("post");
+      const urlView = params.get("view");
+      if (urlView === "map") {
+        setViewMode("map");
+      }
       if (urlTag) {
         setActiveHashtag(
           urlTag.startsWith("#")
@@ -182,7 +197,6 @@ export function BipostApp({
           }),
         ]);
 
-        // Discard stale poll responses if a write/delete occurred while in flight
         if (mutationVersionRef.current !== startVersion) {
           return;
         }
@@ -245,6 +259,7 @@ export function BipostApp({
         setChatDrawerOpen(false);
         setDmDrawerOpen(false);
         setAuthModalOpen(false);
+        setEditingPost(null);
         setLightbox(null);
       }
     }
@@ -277,11 +292,24 @@ export function BipostApp({
     return [...list].sort((a, b) => b.timestamp - a.timestamp);
   }, [posts, searchQuery, activeHashtag, activeCategory, sortBy]);
 
+  const mappedPostsCount = useMemo(
+    () =>
+      filteredPosts.filter(
+        (p) =>
+          typeof p.lat === "number" &&
+          Number.isFinite(p.lat) &&
+          typeof p.lng === "number" &&
+          Number.isFinite(p.lng)
+      ).length,
+    [filteredPosts]
+  );
+
   function resetFilters() {
     setActiveHashtag(null);
     setActiveCategory(null);
     setSearchQuery("");
     setHighlightedPostId(null);
+    setMapFocusedPostId(null);
   }
 
   function handleFilterHashtag(tag: string) {
@@ -290,11 +318,32 @@ export function BipostApp({
   }
 
   function scrollToComposer() {
-    document
-      .getElementById("composerCard")
-      ?.scrollIntoView({ behavior: "smooth", block: "center" });
-    setTimeout(() => composerTextareaRef.current?.focus(), 200);
+    setViewMode("list");
+    setTimeout(() => {
+      document
+        .getElementById("composerCard")
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+      setTimeout(() => composerTextareaRef.current?.focus(), 200);
+    }, 60);
   }
+
+  // Integrated Map -> List jump when user clicks a square pin on the map
+  const handleSelectPostFromMap = useCallback((post: Post) => {
+    setViewMode("list");
+    setHighlightedPostId(post.id);
+    setTimeout(() => {
+      document
+        .getElementById(`post-card-${post.id}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 120);
+  }, []);
+
+  // Integrated List -> Map jump when user clicks a post's location badge
+  const handleShowPostOnMap = useCallback((post: Post) => {
+    setMapFocusedPostId(post.id);
+    setViewMode("map");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
 
   /* ==================== AUTH HANDLERS ==================== */
 
@@ -371,6 +420,8 @@ export function BipostApp({
     category: string;
     price: string;
     location: string;
+    lat: number | null;
+    lng: number | null;
     text: string;
     image: string;
     file: PostFile | null;
@@ -404,6 +455,50 @@ export function BipostApp({
       return true;
     } catch {
       showToast("Sunucuya ulaşılamadı. Lütfen tekrar deneyin.");
+      return false;
+    }
+  }
+
+  async function handleEditPost(
+    postId: string,
+    payload: {
+      text: string;
+      category: string;
+      price: string;
+      location: string;
+      lat: number | null;
+      lng: number | null;
+      contact: string;
+      link: string;
+      color: BandColorId;
+    }
+  ): Promise<boolean> {
+    mutationVersionRef.current += 1;
+    try {
+      const res = await fetch(`/api/posts/${encodeURIComponent(postId)}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders(),
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || "İlan güncellenemedi.");
+        return false;
+      }
+      mutationVersionRef.current += 1;
+      setPosts((prev) =>
+        prev.map((p) => (p.id === postId ? data.post : p))
+      );
+      if (Array.isArray(data.hashtags)) {
+        setHashtags(data.hashtags);
+      }
+      showToast("İlanınız güncellendi!");
+      return true;
+    } catch {
+      showToast("İlan güncellenirken hata oluştu.");
       return false;
     }
   }
@@ -689,7 +784,7 @@ export function BipostApp({
 
           {/* Sağ Butonlar */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Giriş Yap / Hesabım (Mobilde de görünür) */}
+            {/* Giriş Yap / Profilim (Mobilde de görünür) */}
             <button
               type="button"
               id="authBtn"
@@ -701,17 +796,25 @@ export function BipostApp({
                     ? "bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200"
                     : "bg-slate-100 hover:bg-slate-200 text-slate-800"
               }`}
-              title={user ? "Hesap bilgileri ve çıkış" : "Giriş yap veya kayıt ol"}
+              title={
+                user ? "Profil bilgileri ve çıkış" : "Giriş yap veya kayıt ol"
+              }
             >
               {isAdmin ? (
-                <Crown weight="fill" className="w-4 h-4 text-amber-600 shrink-0" />
+                <Crown
+                  weight="fill"
+                  className="w-4 h-4 text-amber-600 shrink-0"
+                />
               ) : user ? (
                 <UserCircle
                   weight="fill"
                   className="w-4 h-4 text-indigo-600 shrink-0"
                 />
               ) : (
-                <SignIn weight="bold" className="w-4 h-4 text-indigo-600 shrink-0" />
+                <SignIn
+                  weight="bold"
+                  className="w-4 h-4 text-indigo-600 shrink-0"
+                />
               )}
               <span className="max-w-[82px] sm:max-w-[110px] truncate">
                 {user ? user.handle : "Giriş"}
@@ -765,54 +868,77 @@ export function BipostApp({
         </div>
       </header>
 
-      {/* Admin Modu Bilgi Şeridi */}
-      {isAdmin && (
-        <div
-          id="adminBanner"
-          className="bg-amber-50 border-b border-amber-200 text-amber-900 text-xs font-medium"
-        >
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-2">
-            <span className="flex flex-wrap items-center gap-1.5">
-              <Crown weight="fill" className="w-4 h-4 text-amber-600 shrink-0" />
-              <span>
-                <strong>Admin Modu Aktif ({user?.handle}):</strong> Tüm ilanları, yorumları, canlı sohbet mesajlarını ve özel mesajları kalıcı olarak silebilirsiniz.
-              </span>
-              {storageMode !== "ephemeral-serverless" && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                  Veritabanı Bağlı
-                </span>
-              )}
-            </span>
+      {/* Ortalanmış Liste & Harita Görünüm Şeridi */}
+      <div
+        id="viewSwitcherBar"
+        className="bg-white/95 border-b border-slate-200"
+      >
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex items-center justify-center">
+          <div
+            role="tablist"
+            aria-label="Görünüm seçimi"
+            className="inline-flex items-center gap-1 p-1 rounded-2xl bg-slate-100 border border-slate-200/80 shadow-inner"
+          >
             <button
               type="button"
-              onClick={handleLogout}
-              className="text-amber-800 hover:text-amber-950 font-bold underline shrink-0 cursor-pointer"
+              role="tab"
+              id="viewTabList"
+              aria-selected={viewMode === "list"}
+              onClick={() => setViewMode("list")}
+              className={`inline-flex items-center gap-1.5 px-4 sm:px-5 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                viewMode === "list"
+                  ? "bg-white text-indigo-700 shadow-sm ring-1 ring-slate-200/80"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
             >
-              Çıkış
+              <ListBullets weight="bold" className="w-4 h-4" />
+              <span>Liste</span>
+              <span
+                className={`text-[11px] px-1.5 py-0.5 rounded-full ${
+                  viewMode === "list"
+                    ? "bg-indigo-100 text-indigo-700"
+                    : "bg-slate-200/80 text-slate-600"
+                }`}
+              >
+                {filteredPosts.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="viewTabMap"
+              aria-selected={viewMode === "map"}
+              onClick={() => setViewMode("map")}
+              className={`inline-flex items-center gap-1.5 px-4 sm:px-5 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                viewMode === "map"
+                  ? "bg-white text-indigo-700 shadow-sm ring-1 ring-slate-200/80"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <MapTrifold weight="bold" className="w-4 h-4" />
+              <span>Harita</span>
+              <span
+                className={`text-[11px] px-1.5 py-0.5 rounded-full ${
+                  viewMode === "map"
+                    ? "bg-indigo-100 text-indigo-700"
+                    : "bg-slate-200/80 text-slate-600"
+                }`}
+              >
+                {mappedPostsCount}
+              </span>
             </button>
           </div>
         </div>
-      )}
+      </div>
 
-      {/* Vercel'de ortak veritabanı henüz bağlanmadıysa yalnızca Admin'e uyarı göster */}
-      {isAdmin && storageMode === "ephemeral-serverless" && (
-        <div
-          id="storageWarningBanner"
-          role="alert"
-          className="bg-rose-50 border-b border-rose-200 text-rose-900 text-xs font-medium"
-        >
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5">
-            <strong>Ortak Veritabanı Bağlı Değil:</strong> İlanların tüm kullanıcılarda görünmesi ve silinen mesajların geri gelmemesi için Vercel panelinde{" "}
-            <strong>Storage → Create Database → Supabase</strong> ekleyip projeyi <strong>Redeploy</strong> edin.
-          </div>
-        </div>
-      )}
-
-      {/* Ana İçerik Alanı (3 Sütun: Sol Gündem | Orta Akış | Sağ Canlı Chat) */}
+      {/* Ana İçerik Alanı (3 Sütun: Sol Gündem | Orta Akış veya Harita | Sağ Canlı Chat) */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Sol Sütun: Ekşi Sözlük Tarzı Gündem / Hashtag Başlıkları */}
-        <aside className="lg:col-span-3 space-y-4 lg:sticky lg:top-24">
+        <aside
+          className={`lg:col-span-3 space-y-4 lg:sticky lg:top-24 ${
+            viewMode === "map" ? "order-2 lg:order-1" : ""
+          }`}
+        >
           <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
             <div className="flex items-center justify-between mb-3">
               <h2 className="font-bold text-slate-900 flex items-center gap-2 text-sm">
@@ -911,8 +1037,13 @@ export function BipostApp({
               <li>
                 Konuları <strong>#etiket</strong> ile gruplayın.
               </li>
-              <li>Fotoğraf, dosya ve bağlantı ekleyerek ilanınızı öne çıkarın.</li>
-              <li>İletişim için sağdaki sohbeti veya kart içi DM&apos;i kullanın.</li>
+              <li>
+                Fotoğraf, dosya, konum ve bağlantı ekleyerek ilanınızı öne
+                çıkarın.
+              </li>
+              <li>
+                İletişim için sağdaki sohbeti veya kart içi DM&apos;i kullanın.
+              </li>
             </ul>
           </div>
 
@@ -930,8 +1061,12 @@ export function BipostApp({
           </div>
         </aside>
 
-        {/* Orta Sütun: 140 Karakter İlan Oluşturucu ve Renkli Bantlı Akış */}
-        <section className="lg:col-span-6 space-y-5">
+        {/* Orta Sütun: Liste veya Harita Görünümü */}
+        <section
+          className={`lg:col-span-6 space-y-5 ${
+            viewMode === "map" ? "order-1 lg:order-2" : ""
+          }`}
+        >
           {/* Mobil Arama */}
           <div className="md:hidden relative">
             <MagnifyingGlass className="w-[18px] h-[18px] absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -945,136 +1080,152 @@ export function BipostApp({
             />
           </div>
 
-          {/* İlan / Reklam Oluşturma Kartı */}
-          <PostComposer
-            key={`${user?.uid ?? "guest"}-${activeHandle}-${activeContact}`}
-            defaultAuthor={user?.handle || ""}
-            defaultContact={activeContact}
-            onPublish={handlePublishPost}
-            onToast={showToast}
-            textareaRef={composerTextareaRef}
-          />
+          {viewMode === "map" ? (
+            <MapView
+              posts={filteredPosts}
+              activeCategory={activeCategory}
+              focusedPostId={mapFocusedPostId}
+              onSelectCategory={(cat) => setActiveCategory(cat)}
+              onSelectPost={handleSelectPostFromMap}
+            />
+          ) : (
+            <>
+              {/* İlan / Reklam Oluşturma Kartı */}
+              <PostComposer
+                key={`${user?.uid ?? "guest"}-${activeHandle}-${activeContact}`}
+                defaultAuthor={user?.handle || ""}
+                defaultContact={activeContact}
+                onPublish={handlePublishPost}
+                onToast={showToast}
+                textareaRef={composerTextareaRef}
+              />
 
-          {/* Aktif Filtre & Sıralama Çubuğu */}
-          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-            <div className="flex flex-wrap items-center gap-2">
-              {activeHashtag && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-700 text-xs font-bold">
-                  <span>{activeHashtag}</span>
+              {/* Aktif Filtre & Sıralama Çubuğu */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeHashtag && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-700 text-xs font-bold">
+                      <span>{activeHashtag}</span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveHashtag(null)}
+                        aria-label="Etiket filtresini kaldır"
+                        className="hover:text-indigo-950 cursor-pointer"
+                      >
+                        <X weight="bold" className="w-3 h-3" />
+                      </button>
+                    </span>
+                  )}
+                  {activeCategory && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-900 text-white text-xs font-bold">
+                      <span>{activeCategory}</span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveCategory(null)}
+                        aria-label="Kategori filtresini kaldır"
+                        className="hover:text-slate-300 cursor-pointer"
+                      >
+                        <X weight="bold" className="w-3 h-3" />
+                      </button>
+                    </span>
+                  )}
+                  <span
+                    id="postCountText"
+                    className="text-xs font-semibold text-slate-500"
+                  >
+                    {filteredPosts.length} ilan listeleniyor
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setActiveHashtag(null)}
-                    aria-label="Etiket filtresini kaldır"
-                    className="hover:text-indigo-950 cursor-pointer"
+                    onClick={() => syncBoard(false)}
+                    aria-label="Akışı yenile"
+                    title="Akışı yenile"
+                    className="p-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-indigo-600 hover:border-indigo-300 transition-colors cursor-pointer"
                   >
-                    <X weight="bold" className="w-3 h-3" />
+                    <ArrowsClockwise
+                      weight="bold"
+                      className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`}
+                    />
                   </button>
-                </span>
-              )}
-              {activeCategory && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-900 text-white text-xs font-bold">
-                  <span>{activeCategory}</span>
-                  <button
-                    type="button"
-                    onClick={() => setActiveCategory(null)}
-                    aria-label="Kategori filtresini kaldır"
-                    className="hover:text-slate-300 cursor-pointer"
-                  >
-                    <X weight="bold" className="w-3 h-3" />
-                  </button>
-                </span>
-              )}
-              <span
-                id="postCountText"
-                className="text-xs font-semibold text-slate-500"
-              >
-                {filteredPosts.length} ilan listeleniyor
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => syncBoard(false)}
-                aria-label="Akışı yenile"
-                title="Akışı yenile"
-                className="p-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-indigo-600 hover:border-indigo-300 transition-colors cursor-pointer"
-              >
-                <ArrowsClockwise
-                  weight="bold"
-                  className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`}
-                />
-              </button>
-              <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200 text-xs font-semibold">
-                <button
-                  type="button"
-                  id="sortNewest"
-                  onClick={() => setSortBy("newest")}
-                  title="En yeni ilanları üste al"
-                  className={`px-3 py-1 rounded-lg transition-colors cursor-pointer ${
-                    sortBy === "newest"
-                      ? "bg-slate-900 text-white"
-                      : "text-slate-600 hover:bg-slate-100"
-                  }`}
-                >
-                  Yeni
-                </button>
-                <button
-                  type="button"
-                  id="sortPopular"
-                  onClick={() => setSortBy("popular")}
-                  title="En çok oy alan ilanları üste al"
-                  className={`px-3 py-1 rounded-lg transition-colors cursor-pointer ${
-                    sortBy === "popular"
-                      ? "bg-slate-900 text-white"
-                      : "text-slate-600 hover:bg-slate-100"
-                  }`}
-                >
-                  Popüler
-                </button>
+                  <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200 text-xs font-semibold">
+                    <button
+                      type="button"
+                      id="sortNewest"
+                      onClick={() => setSortBy("newest")}
+                      title="En yeni ilanları üste al"
+                      className={`px-3 py-1 rounded-lg transition-colors cursor-pointer ${
+                        sortBy === "newest"
+                          ? "bg-slate-900 text-white"
+                          : "text-slate-600 hover:bg-slate-100"
+                      }`}
+                    >
+                      Yeni
+                    </button>
+                    <button
+                      type="button"
+                      id="sortPopular"
+                      onClick={() => setSortBy("popular")}
+                      title="En çok oy alan ilanları üste al"
+                      className={`px-3 py-1 rounded-lg transition-colors cursor-pointer ${
+                        sortBy === "popular"
+                          ? "bg-slate-900 text-white"
+                          : "text-slate-600 hover:bg-slate-100"
+                      }`}
+                    >
+                      Popüler
+                    </button>
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
 
-          {/* İlan / Reklam Akışı */}
-          <div id="feedContainer" className="space-y-4">
-            {filteredPosts.length === 0 ? (
-              <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center">
-                <NoteBlank className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-                <p className="text-slate-600 font-semibold">
-                  Bu filtreye uygun ilan bulunamadı.
-                </p>
-                <button
-                  type="button"
-                  onClick={resetFilters}
-                  className="mt-3 px-4 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 text-xs font-semibold hover:bg-indigo-100 transition-colors cursor-pointer"
-                >
-                  Filtreleri Temizle
-                </button>
+              {/* İlan / Reklam Akışı */}
+              <div id="feedContainer" className="space-y-4">
+                {filteredPosts.length === 0 ? (
+                  <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center">
+                    <NoteBlank className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                    <p className="text-slate-600 font-semibold">
+                      Bu filtreye uygun ilan bulunamadı.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={resetFilters}
+                      className="mt-3 px-4 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 text-xs font-semibold hover:bg-indigo-100 transition-colors cursor-pointer"
+                    >
+                      Filtreleri Temizle
+                    </button>
+                  </div>
+                ) : (
+                  filteredPosts.map((post, idx) => (
+                    <PostCard
+                      key={post.id}
+                      post={post}
+                      fallbackIndex={idx}
+                      highlighted={highlightedPostId === post.id}
+                      onVote={handleVote}
+                      onAddComment={handleAddComment}
+                      onDeleteComment={handleDeleteComment}
+                      onEdit={(p) => setEditingPost(p)}
+                      onDelete={handleDeletePost}
+                      onFilterHashtag={handleFilterHashtag}
+                      onShowOnMap={handleShowPostOnMap}
+                      onOpenContact={(p) => setContactPost(p)}
+                      onOpenImage={(src, caption) =>
+                        setLightbox({ src, caption })
+                      }
+                      onShare={handleSharePost}
+                    />
+                  ))
+                )}
               </div>
-            ) : (
-              filteredPosts.map((post, idx) => (
-                <PostCard
-                  key={post.id}
-                  post={post}
-                  fallbackIndex={idx}
-                  highlighted={highlightedPostId === post.id}
-                  onVote={handleVote}
-                  onAddComment={handleAddComment}
-                  onDeleteComment={handleDeleteComment}
-                  onDelete={handleDeletePost}
-                  onFilterHashtag={handleFilterHashtag}
-                  onOpenContact={(p) => setContactPost(p)}
-                  onOpenImage={(src, caption) => setLightbox({ src, caption })}
-                  onShare={handleSharePost}
-                />
-              ))
-            )}
-          </div>
+            </>
+          )}
         </section>
 
         {/* Sağ Sütun: Canlı Kullanıcı Sohbeti (Desktop) */}
-        <aside className="hidden lg:flex lg:col-span-3 flex-col rounded-2xl border border-slate-200 shadow-sm h-[calc(100vh-7.5rem)] sticky top-24 overflow-hidden">
+        <aside className="hidden lg:flex lg:col-span-3 lg:order-3 flex-col rounded-2xl border border-slate-200 shadow-sm h-[calc(100vh-7.5rem)] sticky top-24 overflow-hidden">
           <ChatPanel
             messages={chatMessages}
             onlineCount={onlineCount}
@@ -1118,14 +1269,23 @@ export function BipostApp({
         onDeleteDm={handleDeleteDm}
       />
 
-      {/* Kullanıcı Girişi / Kayıt / Admin Modalı */}
+      {/* Kullanıcı Girişi / Kayıt / Profil & Admin Modalı */}
       <AuthModal
         open={authModalOpen}
         user={user}
+        storageMode={storageMode}
         onClose={() => setAuthModalOpen(false)}
         onLogin={handleLogin}
         onRegister={handleRegister}
         onLogout={handleLogout}
+      />
+
+      {/* İlan Düzenleme Modalı */}
+      <EditPostModal
+        key={editingPost?.id ?? "closed"}
+        post={editingPost}
+        onClose={() => setEditingPost(null)}
+        onSave={handleEditPost}
       />
 
       {/* İletişim & DM Modalı */}
@@ -1181,7 +1341,10 @@ export function BipostApp({
             : "opacity-0 translate-y-2 pointer-events-none"
         }`}
       >
-        <CheckCircle weight="fill" className="w-4 h-4 text-emerald-400 shrink-0" />
+        <CheckCircle
+          weight="fill"
+          className="w-4 h-4 text-emerald-400 shrink-0"
+        />
         <span>{toast ?? ""}</span>
       </div>
     </div>
